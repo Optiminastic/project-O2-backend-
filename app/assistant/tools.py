@@ -29,6 +29,11 @@ def _r(name: str, path: str, description: str) -> Tool:
     return Tool(name, "read", "GET", path, description)
 
 
+def _rf(name: str, path: str, description: str, file_field: str) -> Tool:
+    """A read that takes an attached file (POST, saves nothing), so it runs at once like any read."""
+    return Tool(name, "read", "POST", path, description, file_field=file_field)
+
+
 def _w(name: str, method: str, path: str, description: str, summary: str, file_field: str = "") -> Tool:
     return Tool(name, "write", method, path, description, summary, file_field)
 
@@ -68,12 +73,20 @@ TOOLS: tuple[Tool, ...] = (
     _w("create_client", "POST", "/clients", "Create a client.", "Create client {business_name}"),
     _w("update_client", "PATCH", "/clients/{client_id}", "Edit a client.", "Update client {client_id}"),
     _w("delete_client", "DELETE", "/clients/{client_id}", "Delete a client.", "Delete client {client_id}"),
+    _w("attach_client_document", "POST", "/clients/{client_id}/documents/{kind}",
+       "Attach the client's MOU or proposal file. Needs file_id.",
+       "Attach the {kind} to client {client_id}", file_field="file"),
+    _w("remove_client_document", "DELETE", "/clients/{client_id}/documents/{kind}",
+       "Remove a client's MOU or proposal file.", "Remove the {kind} from client {client_id}"),
     # Vendors
     _w("create_vendor", "POST", "/vendors", "Onboard a vendor.", "Onboard vendor {business_name}"),
     _w("update_vendor", "PATCH", "/vendors/{vendor_id}", "Edit a vendor.", "Update vendor {vendor_id}"),
     _w("verify_vendor", "POST", "/vendors/{vendor_id}/verify", "Mark a vendor verified.", "Verify vendor {vendor_id}"),
     _w("set_vendor_services", "PUT", "/vendors/{vendor_id}/services",
        "Set the services a vendor provides.", "Set the services {vendor_id} provides"),
+    _rf("read_vendor_bill", "/vendors/{vendor_id}/invoices/read",
+        "Read an attached vendor bill: invoice number, date, supplier, GST rate and the amount on each of the "
+        "vendor's UPS codes (assignment_id). Saves nothing. Use it before create_vendor_invoice.", file_field="file"),
     _w("create_vendor_invoice", "POST", "/vendors/invoices",
        "Record a vendor's bill against its UPS codes.", "Record vendor bill {invoice_number}"),
     _w("attach_vendor_bill", "POST", "/vendors/invoices/{invoice_id}/document",
@@ -112,6 +125,7 @@ TOOLS: tuple[Tool, ...] = (
     _d("invoice_document", "/invoices/{invoice_id}/document", "Download an invoice PDF."),
     _d("work_order_pdf", "/projects/{project_id}/vendors/{vendor_id}/work-order.pdf", "Download a vendor's work order PDF."),
     _d("vendor_bill_file", "/vendors/invoices/{invoice_id}/document", "Download a vendor's bill file."),
+    _d("client_document", "/clients/{client_id}/documents/{kind}", "Download a client's MOU or proposal."),
     # ---- Phase 2 ----
     # More lookups
     _r("dashboard_revenue", "/dashboard/revenue", "Revenue over time."),

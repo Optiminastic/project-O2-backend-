@@ -31,6 +31,7 @@ from app.routers import (
     assistant,
     assistant_plugins,
     cash,
+    assistant_google,
 )
 
 
@@ -85,6 +86,7 @@ for r in (
     assistant,
     assistant_plugins,
     cash,
+    assistant_google,
 ):
     app.include_router(r.router, prefix=api)
 

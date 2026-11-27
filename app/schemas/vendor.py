@@ -223,8 +223,10 @@ class VendorInvoiceCreate(BaseModel):
     invoice_date: PastDate
     lines: list[VendorInvoiceLineIn] = Field(min_length=1)
     gst_rate: GstRate = 18.0
+    # Overridden by the supplier's GSTIN when its state is known: IGST when it is not ours.
     is_interstate: bool = False
-    tds_section: TdsSectionKey = DEFAULT_VENDOR_TDS_SECTION
+    # Left out, the vendor's usual TDS section.
+    tds_section: TdsSectionKey | None = None
     # Optiminastic's commission (%) on this bill; left out, the vendor's usual rate.
     commission_rate: Percent | None = None
     # The supplier as printed on the bill. Left out, the vendor's own details are used.
@@ -232,6 +234,32 @@ class VendorInvoiceCreate(BaseModel):
     supplier_name: OptionalName = None
     supplier_address: OptionalText = None
     supplier_coi: OptionalCin = None
+
+
+class BillReadingLine(BaseModel):
+    """One line read from a vendor's bill. ``assignment_id`` is empty when it matched none of the vendor's codes."""
+
+    assignment_id: int | None = None
+    code: str | None = None
+    service_title: str | None = None
+    description: str = ""
+    amount: float  # before GST
+
+
+class BillReading(BaseModel):
+    """What was read from a vendor's bill, to fill the bill form. Empty fields could not be read."""
+
+    invoice_number: str | None = None
+    invoice_date: date | None = None
+    supplier_gstin: str | None = None
+    supplier_name: str | None = None
+    supplier_address: str | None = None
+    gst_rate: float | None = None
+    # Set when every matched line is on the same project.
+    project_id: int | None = None
+    lines: list[BillReadingLine] = []
+    # What the user should check, in plain words.
+    notes: list[str] = []
 
 
 class VendorInvoiceLineOut(BaseModel):
@@ -277,6 +305,8 @@ class VendorInvoiceOut(BaseModel):
     supplier_coi: str | None = None
     report_submitted: bool
     status: InvoiceStatus
+    # When the latest released payout on this bill went out; empty until the vendor is paid.
+    last_paid_at: datetime | None = None
     # Empty only on bills recorded before vendors were assigned per service.
     lines: list[VendorInvoiceLineOut] = []
     created_at: datetime

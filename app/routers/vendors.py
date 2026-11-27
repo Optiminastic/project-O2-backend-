@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.core.deps import get_current_user, require_roles
 from app.models import (
@@ -29,12 +30,21 @@ from app.schemas.vendor import (
     VendorInvoiceCreate,
     VendorInvoiceOut,
     VendorServicesIn,
+    BillReading,
 )
 from app.schemas.project import VendorAssignmentOut
 from app.schemas.misc import PayableLineOut, VendorPayableOut
-from app.services import storage
+from app.assistant import llm
+from app.services import bill_reader, storage
 from app.services.vendor_payouts import bill_dues
-from app.services.taxation import TDS_SECTIONS, compute_gst, compute_tds, vendor_net_payable
+from app.services.taxation import (
+    DEFAULT_VENDOR_TDS_SECTION,
+    TDS_SECTIONS,
+    compute_gst,
+    compute_tds,
+    is_interstate_supply,
+    vendor_net_payable,
+)
 from app.services.projects import billable_assignments, vendor_assignments
 from app.services.service_catalog import usable_services
 from app.services.audit import log_action
@@ -257,10 +267,17 @@ def create_vendor_invoice(
     vendor = assert_visible(db.get(Vendor, payload.vendor_id), user)
     assignments = billable_assignments(db, vendor.id, [line.assignment_id for line in payload.lines])
     amount = round(sum(line.amount for line in payload.lines), 2)
-    gst = compute_gst(amount, payload.gst_rate, payload.is_interstate)
-    section = TDS_SECTIONS[payload.tds_section]
+    supplier_gstin = payload.supplier_gstin or vendor.gst_number
+    is_interstate = is_interstate_supply(supplier_gstin, settings.company_gstin, payload.is_interstate)
+    gst = compute_gst(amount, payload.gst_rate, is_interstate)
+    section_key = payload.tds_section or vendor.default_tds_section or DEFAULT_VENDOR_TDS_SECTION
+    section = TDS_SECTIONS[section_key]
     inv = VendorInvoice(
-        **payload.model_dump(exclude={"lines", "supplier_gstin", "supplier_name", "supplier_address", "supplier_coi"}),
+        **payload.model_dump(
+            exclude={"lines", "is_interstate", "tds_section", "supplier_gstin", "supplier_name", "supplier_address", "supplier_coi"}
+        ),
+        is_interstate=is_interstate,
+        tds_section=section_key,
         # The supplier as on the bill, falling back to the vendor's own details.
         supplier_name=payload.supplier_name or vendor.business_name,
         supplier_address=payload.supplier_address or vendor.address,
@@ -272,7 +289,7 @@ def create_vendor_invoice(
         cgst=gst.cgst,
         sgst=gst.sgst,
         igst=gst.igst,
-        vendor_gstin=payload.supplier_gstin or vendor.gst_number,
+        vendor_gstin=supplier_gstin,
         tds_applicable=section.rate > 0,
         tds_rate=section.rate,
     )
@@ -290,6 +307,47 @@ def create_vendor_invoice(
     db.commit()
     db.refresh(inv)
     return inv
+
+
+# ---------- Reading a vendor's bill ----------
+
+@router.post("/{vendor_id}/invoices/read", response_model=BillReading, tags=["vendor-invoices"])
+async def read_vendor_bill(
+    vendor_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+):
+    """Read a vendor's bill (PDF or image) to fill the bill form: invoice number, date, supplier,
+    and the amount on each of the vendor's UPS codes. Nothing is saved."""
+    vendor = assert_visible(db.get(Vendor, vendor_id), user)
+    content = await _bill_file(file)
+    if not llm.is_configured():
+        raise HTTPException(503, "Reading bills needs the AI model, which is not set up. Fill the form in yourself.")
+    try:
+        return bill_reader.read_bill(
+            content,
+            os.path.basename(file.filename or "invoice")[:200],
+            file.content_type,
+            vendor_assignments(db, vendor.id),
+            settings.company_legal_name,
+        )
+    except llm.AssistantUnavailable:
+        raise HTTPException(502, "The AI model did not answer. Try again, or fill the form in yourself.")
+    except bill_reader.BillUnreadable:
+        raise HTTPException(422, "This bill could not be read. Fill the form in yourself.")
+
+
+async def _bill_file(file: UploadFile) -> bytes:
+    """The uploaded bill's bytes, after the same checks as attaching a bill."""
+    if file.content_type not in DOCUMENT_TYPES:
+        raise HTTPException(400, "Upload the invoice as a PDF or an image (PNG, JPG or WebP).")
+    content = await file.read(MAX_DOCUMENT_BYTES + 1)
+    if len(content) > MAX_DOCUMENT_BYTES:
+        raise HTTPException(400, "The file is larger than 10 MB.")
+    if not content:
+        raise HTTPException(400, "The file is empty.")
+    return content
 
 
 # ---------- The vendor's invoice document ----------
@@ -311,13 +369,7 @@ async def upload_vendor_invoice_document(
 ):
     """Attach (or replace) the vendor's own invoice: a PDF or an image."""
     inv = _bill(db, invoice_id, user)
-    if file.content_type not in DOCUMENT_TYPES:
-        raise HTTPException(400, "Upload the invoice as a PDF or an image (PNG, JPG or WebP).")
-    content = await file.read(MAX_DOCUMENT_BYTES + 1)
-    if len(content) > MAX_DOCUMENT_BYTES:
-        raise HTTPException(400, "The file is larger than 10 MB.")
-    if not content:
-        raise HTTPException(400, "The file is empty.")
+    content = await _bill_file(file)
     name = os.path.basename(file.filename or "invoice")[:200]
     inv.document_path = storage.save(content, name, file.content_type)
     inv.document_name = name

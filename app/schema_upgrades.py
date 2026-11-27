@@ -471,6 +471,18 @@ CASH = (
 )
 
 
+# Matches alembic revision d8e2f4a6c1b9 (a client's MOU and proposal files).
+CLIENT_DOCUMENTS = (
+    """
+    ALTER TABLE clients
+        ADD COLUMN IF NOT EXISTS mou_path VARCHAR(500),
+        ADD COLUMN IF NOT EXISTS mou_name VARCHAR(200),
+        ADD COLUMN IF NOT EXISTS proposal_path VARCHAR(500),
+        ADD COLUMN IF NOT EXISTS proposal_name VARCHAR(200)
+    """,
+)
+
+
 ASSISTANT = ("CREATE INDEX IF NOT EXISTS ix_assistant_actions_status ON assistant_actions (status)",)
 
 
@@ -482,7 +494,7 @@ def apply(engine: Engine) -> None:
         INVOICE_WORKFLOW + AGENTS_COLUMNS + SERVICES + PAYMENTS_BANK + VENDOR_ONBOARDING + PROJECTS + TAX_TRACKING
         + PROJECT_INVOICING + FORMS_PER_SHEET + COMPANY_BANKS + DATA_UPGRADES + COORDINATOR_ROLE + MULTI_INVOICE_RECEIPTS
         + VENDOR_GROUP_AND_TDS + E_INVOICE + VENDOR_MSME + PROJECT_VENDOR_SERVICES + VENDOR_PAYOUTS
-        + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH,
+        + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH + CLIENT_DOCUMENTS,
     )
     _ensure_house_agent(engine)
     if settings.seed_service_catalogue:

@@ -91,6 +91,24 @@ Each project bills one or more services (`project_services`), and every new invo
 - Clients carry `msme` (yes/no) and an optional Udyam `msme_number`, kept only while `msme` is true.
 - Code: `app/services/service_catalog.py` (`project_invoice_fields`), `app/services/projects.py`, `app/routers/projects.py`, `app/routers/invoices.py`, `app/services/bulk_invoices.py`.
 
+## Client documents
+
+Each client can carry one MOU and one proposal file (PDF, PNG, JPG or WebP, up to 10 MB).
+
+- `POST /clients/{id}/documents/{kind}` (multipart `file`) uploads or replaces; `GET` downloads; `DELETE` removes. `kind` is `mou` or `proposal`.
+- Uploading and removing follow the client edit roles (Finance Manager, CFO, CEO); anyone signed in can download.
+- `ClientOut` shows `mou_name` and `proposal_name`; storage paths are never returned.
+
+## Vendor bills
+
+- `POST /vendors/{vendor_id}/invoices/read` (multipart `file`) reads a vendor's bill with the AI model (the OpenRouter key Ask O2 uses) and returns the form's fields: invoice number, date, supplier GSTIN, name and address, GST rate, and the amount per UPS code. Nothing is saved.
+- What the model returns is checked before it reaches the form: a UPS code must be one of the vendor's own, the GST rate a GST slab, the GSTIN must pass its checksum, the date cannot be in the future and amounts must be positive. Anything else comes back empty, with `notes` saying what to check.
+- Without an OpenRouter key it answers 503; a model failure is 502; an unreadable reply is 422.
+- Creating a bill: a missing `tds_section` uses the vendor's usual section, and IGST is decided by the supplier GSTIN's state against ours (`is_interstate` counts only when the state is unknown), as for client invoices.
+- Each bill shows `last_paid_at`: when the latest released payout covering it went out.
+- Ask O2 reads an attached bill with `read_vendor_bill` before recording it, instead of guessing from the file name.
+- Code: `app/services/bill_reader.py`, `app/routers/vendors.py`.
+
 ## Ask O2 assistant
 
 - Code: `app/assistant/` (`llm.py` OpenRouter client, `tools.py` tool list, `describe.py` confirm cards, `executor.py`, `runner.py`, `views.py`) and `app/routers/assistant.py`.
@@ -126,6 +144,29 @@ Each project bills one or more services (`project_services`), and every new invo
 - Saved commands appear in the "/" menu under "Your commands" and drop their prompt into the message box.
   Built-in names (`clients`, `gst`, ...) are reserved.
 - Tables: `assistant_plugins`, `assistant_commands` (Alembic `b7e4d1a9c3f6`).
+
+### Google: Gmail, Sheets and Drive
+
+- Each CEO or CFO connects their own Google account on the Plugins page; the agent acts as whoever is chatting.
+  Code: `app/assistant/google_auth.py` (sign-in, tokens), `app/assistant/google_tools.py` (the tools), `app/routers/assistant_google.py`.
+- Tools appear to the model as `google__<tool>`:
+  - Gmail: `gmail_search`, `gmail_read`, `gmail_send` (also replies), `gmail_trash`.
+  - Sheets: `sheets_read`, `sheets_append`, `sheets_update`, `sheets_clear`, `sheets_delete_rows`, `sheets_create`.
+  - Drive: `drive_search`, `drive_upload` (text or a chat attachment), `drive_create_folder`, `drive_trash`.
+- Search and read run at once; everything else is a confirm card.
+  Deleting moves mail and files to the trash, never a permanent delete.
+- Tokens are stored encrypted (same key as plugins) and never returned; disconnecting revokes them at Google.
+- Endpoints under `/api/assistant/google`: `GET` (status), `POST /start` (sign-in URL), `POST /connect` with `{code, state}`, `DELETE`.
+- Table: `assistant_google_accounts` (Alembic `c3a9e5f1d7b2`).
+
+One-time setup in Google Cloud (console.cloud.google.com), signed in as a Workspace admin:
+1. Create a project, then enable the Gmail API, Google Sheets API and Google Drive API.
+2. OAuth consent screen: user type **Internal** (only company accounts; no Google review needed).
+   Add the scopes `gmail.modify`, `spreadsheets`, `drive`, `openid`, `email`.
+3. Credentials, Create credentials, OAuth client ID, type **Web application**.
+   Authorised redirect URI: `<FRONTEND_ORIGIN>/portal/assistant/google`, exactly as the Plugins page shows it.
+   Add `http://localhost:3000/portal/assistant/google` too for local use.
+4. Put the client ID and secret in the API's environment as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, then redeploy.
 
 ## Schema changes
 

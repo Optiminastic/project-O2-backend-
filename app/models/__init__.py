@@ -39,6 +39,7 @@ from app.models.assistant import (
     AssistantCommand,
     AssistantConversation,
     AssistantFile,
+    AssistantGoogleAccount,
     AssistantMessage,
     AssistantPlugin,
 )
@@ -93,6 +94,7 @@ __all__ = [
     "AssistantFile",
     "AssistantPlugin",
     "AssistantCommand",
+    "AssistantGoogleAccount",
     "ACTION_PENDING",
     "ACTION_RUNNING",
     "ACTION_DONE",

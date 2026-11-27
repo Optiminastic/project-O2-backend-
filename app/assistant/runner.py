@@ -6,13 +6,14 @@ runs at most once, and only for the user who asked, within 30 minutes.
 """
 
 import json
+import re
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from app.assistant import llm, plugins
+from app.assistant import google_tools, llm, plugins
 from app.assistant.describe import describe
 from app.assistant.executor import ToolResult, for_model, run_tool
 from app.assistant.formatting import plain_text
@@ -38,6 +39,14 @@ MAX_ROUNDS = 8
 MAX_TEXT = 4000
 TITLE_MAX = 60
 NEW_CHAT = "New chat"
+# A record picked in the "/" menu, written into the message as @[Label](kind:id).
+MENTION_RE = re.compile(r"@\[([^\]\n]{1,120})\]\((?:client|vendor|invoice|vendor_invoice|project|approval):\d+\)")
+
+
+def plain_mentions(text: str) -> str:
+    """The text with each mention replaced by its name, for chat titles."""
+    return MENTION_RE.sub(r"\1", text)
+
 
 SYSTEM_PROMPT = """You are Ask O2, the assistant inside Project O2, Optiminastic's finance platform.
 You help {name} ({role}). Today is {today}. Amounts are Indian rupees.
@@ -46,6 +55,9 @@ For any change, call the tool directly. The app shows the user a confirm card, s
 Propose one change at a time and wait for its result before the next.
 If a tool returns an error, explain it plainly and say what would fix it.
 Attached files are listed in the user's message with their file_id. Keep replies short.
+To record a vendor bill from an attached file: first call read_vendor_bill with that file_id, then call create_vendor_invoice with what it read (invoice_number, invoice_date, supplier details, gst_rate and one line per assignment_id with its amount), then attach_vendor_bill with the same file_id. Ask the user for anything it could not read. Never guess an invoice number, date or amount.
+A mention like @[Reliance](client:1) is the record the user picked: kind client and id 1. Kinds: client, vendor, invoice (client invoice), vendor_invoice (vendor bill), project, approval (payment request). Use that id directly; no lookup by name is needed.
+Tools named google__... act in the user's own Google account (Gmail, Sheets, Drive). If the user asks for Gmail, Sheets or Drive and no google__ tools are listed, say they can connect Google in Plugins.
 Tools named plugin<N>__... come from plugins the CEO connected (other services, not O2). Use them when the request is about that service.
 Write plain text only: no Markdown, no ** or __ for bold, no # headings, no backticks. For a list, start each line with "- "."""
 
@@ -112,8 +124,10 @@ def _download(db: Session, conversation, msg, user: User, tool: Tool, call_id: s
 
 
 def _propose(db: Session, conversation, msg, user: User, tool, call_id: str, args: dict) -> None:
-    """A confirm card for an O2 tool or a plugin tool."""
-    if isinstance(tool, plugins.PluginTool):
+    """A confirm card for an O2 tool, a plugin tool or a Google tool."""
+    if isinstance(tool, google_tools.GoogleTool):
+        card, name = google_tools.describe(db, user, tool, args), tool.public_name
+    elif isinstance(tool, plugins.PluginTool):
         card, name = plugins.describe(tool, args), tool.public_name
     else:
         card, name = describe(tool, args, db), tool.name
@@ -126,7 +140,7 @@ def _propose(db: Session, conversation, msg, user: User, tool, call_id: str, arg
 def _run_model(db: Session, user: User, conversation: AssistantConversation) -> None:
     from app.main import app  # noqa: PLC0415  (the router module imports this one)
 
-    tools = tool_schemas(app.openapi()) + plugins.tool_schemas(db)
+    tools = tool_schemas(app.openapi()) + plugins.tool_schemas(db) + google_tools.tool_schemas(db, user)
     for _ in range(MAX_ROUNDS):
         reply = llm.chat(_history(conversation, user), tools)
         # Some providers refuse an empty string next to tool calls; null is always accepted.
@@ -141,9 +155,12 @@ def _run_model(db: Session, user: User, conversation: AssistantConversation) -> 
             return
         proposed = False
         for c in reply.tool_calls:
-            tool, args = tool_by_name(c["name"]) or plugins.find(db, c["name"]), _parse(c["arguments"])
+            tool = tool_by_name(c["name"]) or plugins.find(db, c["name"]) or google_tools.find(c["name"])
+            args = _parse(c["arguments"])
             if tool is None or args is None:
                 _tool_reply(db, conversation, c["id"], {"error": "Unknown tool or invalid arguments."})
+            elif isinstance(tool, google_tools.GoogleTool) and tool.read_only:
+                _tool_reply(db, conversation, c["id"], for_model(google_tools.run(db, user, tool, args)))
             elif isinstance(tool, plugins.PluginTool) and tool.read_only:
                 _tool_reply(db, conversation, c["id"], for_model(plugins.run(tool, args)))
             elif isinstance(tool, Tool) and tool.kind == "read":
@@ -174,7 +191,7 @@ def handle_message(db: Session, user: User, conversation: AssistantConversation,
     attached = "".join(f"{ATTACHMENT_MARKER}{f.id}: {f.file_name}]" for f in files)
     _add(db, conversation, "user", {"content": text + attached, "file_ids": [f.id for f in files]})
     if conversation.title == NEW_CHAT:
-        conversation.title = text[:TITLE_MAX]
+        conversation.title = plain_mentions(text)[:TITLE_MAX]
     db.commit()
     try:
         _run_model(db, user, conversation)
@@ -233,6 +250,9 @@ def _run_confirmed(db: Session, user: User, action: AssistantAction) -> ToolResu
     tool = tool_by_name(action.tool)
     if tool is not None:
         return run_tool(tool, action.arguments, user, db)
+    google_tool = google_tools.find(action.tool)
+    if google_tool is not None:
+        return google_tools.run(db, user, google_tool, action.arguments)
     plugin_tool = plugins.find(db, action.tool)
     if plugin_tool is None:
         return ToolResult(ok=False, status=410, data=None, error="That plugin was removed or turned off.")

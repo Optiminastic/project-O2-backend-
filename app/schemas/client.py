@@ -98,6 +98,9 @@ class ClientOut(BaseModel):
     category: str | None = None
     notes: str | None = None
     agent_id: int | None = None
+    # Only the uploaded files' names: the stored paths are never exposed.
+    mou_name: str | None = None
+    proposal_name: str | None = None
     created_at: datetime
 
     @field_validator("other_emails", mode="before")

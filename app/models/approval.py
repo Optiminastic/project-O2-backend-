@@ -86,3 +86,30 @@ class ApprovalAction(Base, TimestampMixin):
     changes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     approval: Mapped["PaymentApproval"] = relationship(back_populates="actions")
+
+
+def _attach_last_paid_at() -> None:
+    """``VendorInvoice.last_paid_at``: when the latest released payout covering the bill went out.
+
+    A correlated subquery, so listing bills stays one query. Defined here because it needs both
+    the bill and the payout tables.
+    """
+    from sqlalchemy import func, select  # noqa: PLC0415
+    from sqlalchemy.orm import column_property  # noqa: PLC0415
+
+    from app.models.vendor import VendorInvoice  # noqa: PLC0415
+
+    VendorInvoice.last_paid_at = column_property(
+        select(func.max(PaymentApproval.released_at))
+        .join(PayoutAllocation, PayoutAllocation.approval_id == PaymentApproval.id)
+        .where(
+            PayoutAllocation.vendor_invoice_id == VendorInvoice.id,
+            PaymentApproval.status.in_((ApprovalStatus.PAYMENT_RELEASED, ApprovalStatus.PAYMENT_VERIFIED)),
+        )
+        .correlate_except(PaymentApproval, PayoutAllocation)
+        .scalar_subquery(),
+        deferred=False,
+    )
+
+
+_attach_last_paid_at()

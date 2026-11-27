@@ -334,3 +334,11 @@ def test_plain_text_leaves_ordinary_text_alone():
     assert plain_text("Total: 2 * 3 = 6, file_name_v2") == "Total: 2 * 3 = 6, file_name_v2"
     assert plain_text(None) is None
     assert plain_text("") == ""
+
+
+def test_a_picked_record_reads_as_its_name_in_the_chat_title():
+    from app.assistant.runner import SYSTEM_PROMPT, plain_mentions
+
+    assert plain_mentions("@[Reliance](client:1) what is due on @[INV-7](invoice:7)?") == "Reliance what is due on INV-7?"
+    assert plain_mentions("no mention [here](client:x)") == "no mention [here](client:x)"
+    assert "@[Reliance](client:1)" in SYSTEM_PROMPT

@@ -1,4 +1,4 @@
-"""Ask O2: saved chats, proposed changes, attached files, connected plugins and saved commands."""
+"""Ask O2: saved chats, proposed changes, attached files, connected plugins, saved commands and Google accounts."""
 
 from datetime import datetime
 
@@ -114,3 +114,19 @@ class AssistantCommand(TimestampMixin, Base):
     description: Mapped[str] = mapped_column(String(160), default="")
     prompt: Mapped[str] = mapped_column(Text)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+
+class AssistantGoogleAccount(TimestampMixin, Base):
+    """A CEO's or CFO's own Google account, connected for Ask O2's Gmail, Sheets and Drive tools.
+
+    ``tokens`` holds the refresh and access tokens, encrypted (see app.assistant.secrets); they are never
+    returned by the API. One account per user.
+    """
+
+    __tablename__ = "assistant_google_accounts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    email: Mapped[str] = mapped_column(String(255))
+    scopes: Mapped[str] = mapped_column(Text, default="")
+    tokens: Mapped[str] = mapped_column(Text)

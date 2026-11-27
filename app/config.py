@@ -82,6 +82,13 @@ class Settings(BaseSettings):
     openrouter_model: str = "anthropic/claude-sonnet-4.5"
     openrouter_url: str = "https://openrouter.ai/api/v1/chat/completions"
 
+    # Google sign-in for Ask O2's Gmail, Sheets and Drive tools (each user connects their own account).
+    # Blank: the Connect Google card says Google is not set up. Never log the secret.
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    # Where Google sends the user back; blank means <frontend_origin>/portal/assistant/google.
+    google_redirect_uri: str = ""
+
     # Rate limits (app/core/rate_limit.py): wrong-password lockout and a per-IP request cap.
     rate_limit_enabled: bool = True
     # Proxies in front of the API that append to X-Forwarded-For (Coolify's Traefik: 1).

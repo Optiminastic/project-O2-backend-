@@ -44,6 +44,7 @@ CONFIRM_PHRASE = "ERASE PROJECT O2"
 DELETE_ORDER: tuple[str, ...] = (
     "cash_entry_lines",
     "cash_entries",
+    "assistant_google_accounts",
     "assistant_commands",
     "assistant_plugins",
     "assistant_actions",

@@ -25,6 +25,11 @@ class Client(Base, TimestampMixin):
     msme_number: Mapped[str | None] = mapped_column(String(40), nullable=True)
     category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The signed MOU and the proposal sent to the client, when uploaded (PDF or image).
+    mou_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    mou_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    proposal_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    proposal_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
     # The referral agent who introduced this client. Mandatory: direct clients
     # belong to the in-house agent "Opti" (no commission).

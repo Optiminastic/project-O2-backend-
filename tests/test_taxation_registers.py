@@ -55,14 +55,16 @@ def test_vendor_bill_gst_is_split_and_tds_follows_the_section(client, users, ven
     res = purchase(client, users["exec"], vendors[0])
     assert res.status_code == 201, res.text
     bill = res.json()
-    assert (bill["gst_amount"], bill["cgst"], bill["sgst"], bill["igst"]) == (1800, 900, 900, 0)
+    # The vendor is registered in Karnataka (29) and we are in Maharashtra (27): IGST.
+    assert (bill["gst_amount"], bill["cgst"], bill["sgst"], bill["igst"]) == (1800, 0, 0, 1800)
     assert bill["vendor_gstin"] == "29AAGFQ1234C1Z5"
     assert (bill["tds_section"], bill["tds_rate"], bill["tds_amount"]) == ("194C_FIRM", 2, 200)
     assert bill["net_payable"] == 11600
 
-    inter = purchase(client, users["exec"], vendors[0], invoice_number="B-2", is_interstate=True,
-                     tds_section="194J_PROFESSIONAL").json()
-    assert (inter["cgst"], inter["igst"], inter["tds_rate"], inter["tds_amount"]) == (0, 1800, 10, 1000)
+    # A bill from the supplier's Maharashtra registration: CGST + SGST, whatever the checkbox says.
+    local = purchase(client, users["exec"], vendors[0], invoice_number="B-2", is_interstate=True,
+                     supplier_gstin="27AAGFQ1234C1ZO", tds_section="194J_PROFESSIONAL").json()
+    assert (local["cgst"], local["sgst"], local["igst"], local["tds_rate"], local["tds_amount"]) == (900, 900, 0, 10, 1000)
 
 
 def test_unusual_gst_rates_and_unknown_sections_are_rejected(client, users, vendors):
