@@ -30,6 +30,7 @@ from app.models.enums import UserRole
 from app.models.user import User
 from app.services import backup as backup_svc
 from app.services.agents import ensure_house_agent
+from app.services.cash_agents import ensure_group_co_cash_agent
 from app.services.audit import log_action
 
 logger = logging.getLogger("o2.wipe")
@@ -44,6 +45,7 @@ CONFIRM_PHRASE = "ERASE PROJECT O2"
 DELETE_ORDER: tuple[str, ...] = (
     "cash_entry_lines",
     "cash_entries",
+    "cash_agents",
     "assistant_google_accounts",
     "assistant_commands",
     "assistant_plugins",
@@ -59,6 +61,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "vendor_reports",
     "vendor_invoice_lines",
     "vendor_invoices",
+    "client_tds_certificates",
     "payments",
     "company_banks",
     "invoice_links",
@@ -211,8 +214,10 @@ def erase_all(
         result = db.execute(text(f"DELETE FROM {table}"))
         deleted[table] = result.rowcount or 0
 
-    # Clients cannot exist without an agent, so the in-house default comes straight back.
+    # Clients cannot exist without an agent, so the in-house default comes straight back,
+    # and so does the built-in Group Co cash agent.
     ensure_house_agent(db)
+    ensure_group_co_cash_agent(db)
 
     log_action(
         db,

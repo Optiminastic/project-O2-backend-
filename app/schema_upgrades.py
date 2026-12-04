@@ -471,16 +471,81 @@ CASH = (
 )
 
 
+# Matches alembic revision f2c8a5e1b7d4 (cash agents: their own list, each cash entry through one).
+CASH_AGENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS cash_agents (
+        id SERIAL PRIMARY KEY,
+        name VARCHAR(200) NOT NULL,
+        phone VARCHAR(40),
+        commission_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
+        is_group_company BOOLEAN NOT NULL DEFAULT false,
+        is_active BOOLEAN NOT NULL DEFAULT true,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_cash_agents_name ON cash_agents (name)",
+    """
+    ALTER TABLE cash_entries
+        ADD COLUMN IF NOT EXISTS cash_agent_id INTEGER REFERENCES cash_agents(id),
+        ADD COLUMN IF NOT EXISTS commission_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS commission_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS vendor_id INTEGER REFERENCES vendors(id)
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_cash_entries_cash_agent_id ON cash_entries (cash_agent_id)",
+    "CREATE INDEX IF NOT EXISTS ix_cash_entries_vendor_id ON cash_entries (vendor_id)",
+)
+
+
+# Matches alembic revision a7c3e9d2f5b8 (TDS checks: the vendor's PAN status, clients' Form 16A).
+TDS_CHECKS = (
+    """
+    ALTER TABLE vendors
+        ADD COLUMN IF NOT EXISTS pan_status VARCHAR(20),
+        ADD COLUMN IF NOT EXISTS pan_checked_at TIMESTAMPTZ
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS client_tds_certificates (
+        id SERIAL PRIMARY KEY,
+        client_id INTEGER NOT NULL REFERENCES clients(id),
+        financial_year VARCHAR(7) NOT NULL,
+        quarter INTEGER NOT NULL,
+        certificate_number VARCHAR(60) NOT NULL,
+        certificate_date DATE NOT NULL,
+        tds_amount DOUBLE PRECISION NOT NULL,
+        file_path VARCHAR(300) NOT NULL,
+        file_name VARCHAR(200) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT uq_client_tds_certificate_quarter UNIQUE (client_id, financial_year, quarter)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_client_tds_certificates_client_id ON client_tds_certificates (client_id)",
+)
+
+
 # Matches alembic revision d8e2f4a6c1b9 (a client's MOU and proposal files).
 CLIENT_DOCUMENTS = (
     """
     ALTER TABLE clients
         ADD COLUMN IF NOT EXISTS mou_path VARCHAR(500),
-        ADD COLUMN IF NOT EXISTS mou_name VARCHAR(200),
-        ADD COLUMN IF NOT EXISTS proposal_path VARCHAR(500),
-        ADD COLUMN IF NOT EXISTS proposal_name VARCHAR(200)
+        ADD COLUMN IF NOT EXISTS mou_name VARCHAR(200)
     """,
 )
+
+# The proposal file was dropped: clients carry only the MOU.
+CLIENT_PROPOSAL_DROPPED = (
+    """
+    ALTER TABLE clients
+        DROP COLUMN IF EXISTS proposal_path,
+        DROP COLUMN IF EXISTS proposal_name
+    """,
+)
+
+
+# Matches alembic revision b3d7f1a9c5e2 (when the client MOU was last emailed).
+PROJECT_MOU = ("ALTER TABLE projects ADD COLUMN IF NOT EXISTS mou_sent_at TIMESTAMPTZ",)
 
 
 ASSISTANT = ("CREATE INDEX IF NOT EXISTS ix_assistant_actions_status ON assistant_actions (status)",)
@@ -494,9 +559,11 @@ def apply(engine: Engine) -> None:
         INVOICE_WORKFLOW + AGENTS_COLUMNS + SERVICES + PAYMENTS_BANK + VENDOR_ONBOARDING + PROJECTS + TAX_TRACKING
         + PROJECT_INVOICING + FORMS_PER_SHEET + COMPANY_BANKS + DATA_UPGRADES + COORDINATOR_ROLE + MULTI_INVOICE_RECEIPTS
         + VENDOR_GROUP_AND_TDS + E_INVOICE + VENDOR_MSME + PROJECT_VENDOR_SERVICES + VENDOR_PAYOUTS
-        + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH + CLIENT_DOCUMENTS,
+        + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH + CLIENT_DOCUMENTS + CLIENT_PROPOSAL_DROPPED + CASH_AGENTS + TDS_CHECKS
+        + PROJECT_MOU,
     )
     _ensure_house_agent(engine)
+    _ensure_group_co_cash_agent(engine)
     if settings.seed_service_catalogue:
         _seed_service_catalogue(engine)
     _run(engine, AGENTS_BACKFILL)
@@ -511,6 +578,14 @@ def _seed_service_catalogue(engine: Engine) -> None:
             db.commit()
     except Exception as exc:  # noqa: BLE001 - never block startup over the catalogue
         logger.error("Adding the standard service list failed: %s", exc)
+
+
+def _ensure_group_co_cash_agent(engine: Engine) -> None:
+    from app.services.cash_agents import ensure_group_co_cash_agent  # local import: services import models
+
+    with Session(engine) as db:
+        ensure_group_co_cash_agent(db)
+        db.commit()
 
 
 def _ensure_house_agent(engine: Engine) -> None:

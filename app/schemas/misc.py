@@ -308,3 +308,29 @@ class DashboardSummary(BaseModel):
     recent_invoices: list[dict]
     approvals_queue: list[dict]
     cashflow: list[dict]
+
+
+class ProjectProfitOut(BaseModel):
+    project_id: int
+    code: str
+    title: str
+    client_name: str | None
+    billed: float  # client invoices before GST, cancelled excluded
+    vendor_cost: float  # vendor invoices before GST
+    profit: float
+    profit_rate: float | None  # % of billed; None when nothing is billed yet
+    level: str | None  # "below_minimum" (under 1%) or "below_alert" (under 9.4%)
+
+
+class ProfitOut(BaseModel):
+    """Client invoices less vendor invoices for the period, and every project under the CEO alert rate."""
+
+    alert_rate: float
+    minimum_rate: float
+    invoice_taxable: float
+    invoice_gst: float
+    invoice_total: float
+    vendor_cost: float
+    profit: float
+    profit_rate: float | None
+    low_profit_projects: list[ProjectProfitOut]

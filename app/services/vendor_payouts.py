@@ -185,21 +185,21 @@ def create_vendor_payout(
             f"{vendor.business_name} is not verified yet. Verify the vendor before paying it.",
         )
     if len(invoice_ids) != len(set(invoice_ids)):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A bill is selected twice.")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A vendor invoice is selected twice.")
     invoices = db.query(VendorInvoice).filter(VendorInvoice.id.in_(invoice_ids)).all()
     if len(invoices) != len(invoice_ids):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Vendor invoice not found")
     if any(i.vendor_id != vendor.id for i in invoices):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Every bill must be from {vendor.business_name}.")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Every invoice must be from {vendor.business_name}.")
 
     dues = bill_dues(db, invoices)
     total_due = round(sum(b.due for b in dues), 2)
     if total_due <= 0:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Nothing is left to pay on the selected bills.")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Nothing is left to pay on the selected invoices.")
     if _paise(amount) > _paise(total_due):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            f"The payment of ₹{amount:,.2f} is more than the ₹{total_due:,.2f} still due on the selected bills.",
+            f"The payment of ₹{amount:,.2f} is more than the ₹{total_due:,.2f} still due on the selected invoices.",
         )
     if split == "oldest":
         shares = split_oldest_first(amount, dues)
@@ -238,7 +238,7 @@ def assert_still_within_due(db: Session, approval: PaymentApproval) -> None:
         if _paise(a.amount) > _paise(dues.get((a.vendor_invoice_id, a.line_id), 0)):
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
-                f"Bill {a.invoice.invoice_number} has since been paid by another payout. Raise a new payout instead.",
+                f"Invoice {a.invoice.invoice_number} has since been paid by another payout. Raise a new payout instead.",
             )
 
 

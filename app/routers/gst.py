@@ -93,6 +93,36 @@ def _call_gstverify(gstin: str) -> tuple[int, dict]:
     return resp.status_code, resp.json()
 
 
+# The registry status a supplier must have for GST on its invoice to count.
+ACTIVE_STATUS = "active"
+
+
+def purchase_gstin_problem(gstin: str) -> str | None:
+    """Why GST on a purchase from ``gstin`` cannot be accepted, or None when it can.
+
+    Checked live with the GST registry when a provider is configured: a GSTIN the registry
+    does not know, or one that is not Active (cancelled, suspended), is refused. When no
+    provider is set up, or the lookup itself fails, nothing is refused: an outage must not
+    stop invoices being recorded.
+    """
+    if not (settings.gst_api_key or settings.gst_api_mock):
+        return None
+    try:
+        status_code, body = _call_gstverify(gstin)
+    except (httpx.HTTPError, ValueError):
+        log.warning("GST registry check for a purchase skipped: lookup unavailable")
+        return None
+    if status_code == 404:
+        return f"GSTIN {gstin} is not in the GST registry. Check the number on the invoice."
+    data = body.get("data") if isinstance(body, dict) else None
+    if status_code != 200 or not isinstance(data, dict):
+        return None
+    status = str(data.get("status") or "").strip()
+    if status and status.lower() != ACTIVE_STATUS:
+        return f"GSTIN {gstin} is {status} in the GST registry, so GST on this invoice cannot be accepted."
+    return None
+
+
 @router.get("/{gstin}", response_model=GstLookupOut)
 def lookup_gstin(gstin: str, user: User = Depends(get_current_user)) -> GstLookupOut:
     gstin = gstin.strip().upper()

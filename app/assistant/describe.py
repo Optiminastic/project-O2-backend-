@@ -25,7 +25,7 @@ _NAMED_IDS = {
     "service_id": ("Service", Service, "title"),
     "agent_id": ("Agent", Agent, "business_name"),
     "bank_id": ("Bank account", CompanyBank, "name"),
-    "vendor_invoice_id": ("Vendor bill", VendorInvoice, "invoice_number"),
+    "vendor_invoice_id": ("Vendor invoice", VendorInvoice, "invoice_number"),
 }
 MAX_FIELDS = 12
 MAX_VALUE = 120
@@ -44,7 +44,7 @@ def _named(db: Session, tool: Tool, key: str, value) -> tuple[str, str, str] | N
     """(card label, card value, plain name) for an id argument, or None for any other argument."""
     if key == "invoice_id":
         on_vendor_bill = tool.path.startswith("/vendors")
-        label, model, attr = ("Vendor bill", VendorInvoice, "invoice_number") if on_vendor_bill else ("Invoice", ClientInvoice, "invoice_number")
+        label, model, attr = ("Vendor invoice", VendorInvoice, "invoice_number") if on_vendor_bill else ("Invoice", ClientInvoice, "invoice_number")
     elif key in _NAMED_IDS:
         label, model, attr = _NAMED_IDS[key]
     else:

@@ -9,6 +9,7 @@ from app.database import get_db
 from app.models import Client, ClientInvoice, Project, ProjectVendor, ProjectVendorService, User, Vendor, VendorInvoice
 from app.models.mixins import utcnow
 from app.schemas.project import (
+    MouSent,
     ProjectClientInvoiceOut,
     ProjectCreate,
     ProjectDetail,
@@ -21,6 +22,7 @@ from app.schemas.project import (
 )
 from app.services import projects as rules
 from app.services.audit import log_action
+from app.services.client_mou import mou_filename, mou_recipients, render_client_mou_pdf, send_client_mou_email
 from app.services.group_companies import RESTRICTED_NAME, assert_may_manage, masked_name, sees_group_companies
 from app.services.service_catalog import usable_services
 from app.services.email import send_work_order_email
@@ -100,6 +102,7 @@ def _detail(db: Session, project: Project, user: User) -> ProjectDetail:
     )
     return ProjectDetail(
         **view.model_dump(),
+        mou_sent_at=project.mou_sent_at,
         client_invoices=[ProjectClientInvoiceOut.model_validate(i) for i in client_invoices],
         vendor_invoices=[
             ProjectVendorInvoiceOut(
@@ -342,3 +345,42 @@ def send_work_order(
     log_action(db, user, action, "Project", project.id, f"{pv.work_order_number} to {pv.vendor.email}")
     db.commit()
     return WorkOrderSent(work_order_number=pv.work_order_number, to_email=pv.vendor.email, emailed=emailed)
+
+
+# ---------- Client MOU ----------
+
+@router.get("/{project_id}/mou.pdf")
+def download_client_mou(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*EDIT_ROLES)),
+):
+    """The client's MOU for this project, filled in from the client and the project."""
+    project = _load(db, project_id)
+    pdf = render_client_mou_pdf(project)
+    log_action(db, user, "Downloaded client MOU", "Project", project.id, project.code)
+    db.commit()
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{mou_filename(project)}"'},
+    )
+
+
+@router.post("/{project_id}/mou/send", response_model=MouSent)
+def send_client_mou(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*EDIT_ROLES)),
+):
+    """Email the MOU to the client, copying its CC addresses. Only ever sent on request."""
+    project = _load(db, project_id)
+    pdf = render_client_mou_pdf(project)
+    to_email, cc = mou_recipients(project)
+    emailed = send_client_mou_email(project, pdf)
+    if emailed:
+        project.mou_sent_at = utcnow()
+    action = "Emailed client MOU" if emailed else "Client MOU email not sent (email not set up)"
+    log_action(db, user, action, "Project", project.id, f"{project.code} to {to_email}")
+    db.commit()
+    return MouSent(to_email=to_email, cc=cc, emailed=emailed)

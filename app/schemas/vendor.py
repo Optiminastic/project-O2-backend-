@@ -145,6 +145,8 @@ class VendorOut(BaseModel):
     msme_number: str | None
     coi: str | None
     pan: str | None
+    pan_status: str | None = None
+    pan_checked_at: datetime | None = None
     bank_accounts: list[VendorBankAccountOut]
     tax_applicable: bool
     compliance_documents: str | None

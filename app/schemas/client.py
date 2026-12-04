@@ -14,10 +14,10 @@ from app.schemas.fields import (
 )
 
 MSME_NUMBER_REQUIRED = "Enter the Udyam registration number for an MSME client."
-MAX_OTHER_EMAILS = 10
+MAX_CC_EMAILS = 10
 
 
-def clean_other_emails(emails: list[str] | None, primary: str | None) -> list[str]:
+def clean_cc_emails(emails: list[str] | None, primary: str | None) -> list[str]:
     """Each address once, lower-cased, without the primary email."""
     seen: list[str] = []
     for e in emails or []:
@@ -31,8 +31,8 @@ class ClientCreate(BaseModel):
     """The client intake form: every field on it is required.
 
     Business name, email, GSTIN, address and the MSME answer must be sent, and an MSME
-    client also needs its Udyam number. The COI is optional. ``other_emails`` also
-    receive the client's invoices. The agent falls back to the in-house
+    client also needs its Udyam number. The COI is optional. ``cc_emails`` are
+    copied on the client's invoice emails. The agent falls back to the in-house
     "Opti" agent when not sent. Legal name, phone, category and notes are not on the
     form and stay optional.
     """
@@ -40,7 +40,7 @@ class ClientCreate(BaseModel):
     business_name: Name
     legal_name: OptionalName = None
     email: EmailStr
-    other_emails: list[EmailStr] = Field(default=[], max_length=MAX_OTHER_EMAILS)
+    cc_emails: list[EmailStr] = Field(default=[], max_length=MAX_CC_EMAILS)
     phone: OptionalPhone = None
     billing_address: LongText
     gst_number: Gstin
@@ -58,7 +58,7 @@ class ClientCreate(BaseModel):
             self.msme_number = None
         elif not self.msme_number:
             raise ValueError(MSME_NUMBER_REQUIRED)
-        self.other_emails = clean_other_emails(self.other_emails, self.email)
+        self.cc_emails = clean_cc_emails(self.cc_emails, self.email)
         return self
 
 
@@ -69,7 +69,7 @@ class ClientUpdate(BaseModel):
     legal_name: OptionalName = None
     email: EmailStr | None = None
     # When sent, replaces the list.
-    other_emails: list[EmailStr] | None = Field(default=None, max_length=MAX_OTHER_EMAILS)
+    cc_emails: list[EmailStr] | None = Field(default=None, max_length=MAX_CC_EMAILS)
     phone: OptionalPhone = None
     billing_address: LongText | None = None
     gst_number: Gstin | None = None
@@ -88,7 +88,7 @@ class ClientOut(BaseModel):
     business_name: str
     legal_name: str | None = None
     email: EmailStr
-    other_emails: list[str] = []
+    cc_emails: list[str] = []
     phone: str | None = None
     billing_address: str | None = None
     gst_number: str | None = None
@@ -100,10 +100,9 @@ class ClientOut(BaseModel):
     agent_id: int | None = None
     # Only the uploaded files' names: the stored paths are never exposed.
     mou_name: str | None = None
-    proposal_name: str | None = None
     created_at: datetime
 
-    @field_validator("other_emails", mode="before")
+    @field_validator("cc_emails", mode="before")
     @classmethod
     def _split_emails(cls, value):
         if isinstance(value, str):

@@ -28,6 +28,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute(
         "ALTER TABLE clients"
-        " DROP COLUMN IF EXISTS mou_path, DROP COLUMN IF EXISTS mou_name,"
-        " DROP COLUMN IF EXISTS proposal_path, DROP COLUMN IF EXISTS proposal_name"
+        " DROP COLUMN IF EXISTS mou_path, DROP COLUMN IF EXISTS mou_name"
     )

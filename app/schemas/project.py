@@ -215,6 +215,14 @@ class ServiceMarginOut(BaseModel):
 class ProjectDetail(ProjectOut):
     vendor_invoices: list[ProjectVendorInvoiceOut]
     client_invoices: list[ProjectClientInvoiceOut]
+    # When the client MOU was last emailed; null if it never was.
+    mou_sent_at: datetime | None = None
+
+
+class MouSent(BaseModel):
+    to_email: str
+    cc: list[str]
+    emailed: bool
 
 
 class WorkOrderSent(BaseModel):

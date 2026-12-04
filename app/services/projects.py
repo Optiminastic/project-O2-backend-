@@ -282,7 +282,7 @@ def project_vendor(project: Project, vendor_id: int) -> ProjectVendor:
 def billable_assignments(db: Session, vendor_id: int, assignment_ids: list[int]) -> list[ProjectVendorService]:
     """The vendor's assigned services a bill charges, all on one project, each once."""
     if len(assignment_ids) != len(set(assignment_ids)):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A service code is listed twice on this bill.")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A service code is listed twice on this invoice.")
     rows = db.query(ProjectVendorService).filter(ProjectVendorService.id.in_(assignment_ids)).all()
     found = {r.id: r for r in rows}
     if len(found) != len(assignment_ids):
@@ -290,7 +290,7 @@ def billable_assignments(db: Session, vendor_id: int, assignment_ids: list[int])
     if any(r.project_vendor.vendor_id != vendor_id for r in rows):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            "A service code on this bill belongs to another vendor. Bill only this vendor's own codes.",
+            "A service code on this invoice belongs to another vendor. Use only this vendor's own codes.",
         )
     if len({r.project_vendor.project_id for r in rows}) > 1:
         raise HTTPException(

@@ -6,7 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.core.deps import get_current_user
+from app.core.deps import get_current_user, require_roles
 from app.models import (
     Client,
     Vendor,
@@ -16,12 +16,14 @@ from app.models import (
     VendorInvoice,
     BankTransaction,
     User,
+    UserRole,
     ApprovalStatus,
     VerificationStatus,
     PROFORMA_STAGES,
 )
-from app.schemas.misc import DashboardSummary, CashflowPoint
+from app.schemas.misc import DashboardSummary, CashflowPoint, ProfitOut, ProjectProfitOut
 from app.core.period import Period, month_period
+from app.services import profit as profit_svc
 from app.services import tax_registers
 
 _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -170,4 +172,30 @@ def summary(
         recent_invoices=recent_invoices,
         approvals_queue=approvals_queue,
         cashflow=cashflow,
+    )
+
+
+# Who sees profit and the low-profit alerts: the CEO, who is alerted, and the CFO.
+PROFIT_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO)
+
+
+@router.get("/profit", response_model=ProfitOut)
+def profit(
+    period: Period | None = Depends(month_period),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles(*PROFIT_ROLES)),
+):
+    """Profit for the period (client invoices less vendor invoices, before GST), and the projects
+    whose profit is under the 9.4% alert rate (all time), lowest first."""
+    totals = profit_svc.period_totals(db, period)
+    return ProfitOut(
+        alert_rate=profit_svc.PROFIT_ALERT_RATE,
+        minimum_rate=profit_svc.PROFIT_MINIMUM_RATE,
+        invoice_taxable=totals.invoice_taxable,
+        invoice_gst=totals.invoice_gst,
+        invoice_total=totals.invoice_total,
+        vendor_cost=totals.vendor_cost,
+        profit=totals.profit,
+        profit_rate=totals.profit_rate,
+        low_profit_projects=[ProjectProfitOut(**vars(p)) for p in profit_svc.low_profit_projects(db)],
     )

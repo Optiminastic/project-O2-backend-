@@ -164,3 +164,65 @@ def test_a_bill_shows_when_the_vendor_was_last_paid(client, users, vendor):
     assert res.status_code == 200, res.text
     listed = client.get("/api/vendors/invoices/all", headers=auth_header(users["exec"])).json()
     assert listed[0]["last_paid_at"] is not None
+
+
+# ---------- the supplier's GSTIN, checked with the GST registry ----------
+
+
+def _registry(monkeypatch, status_code=200, status="Active"):
+    """The GST registry answering for any GSTIN; ``calls`` counts lookups."""
+    from app.config import settings
+    from app.routers import gst
+
+    calls = []
+
+    def answer(gstin):
+        calls.append(gstin)
+        return status_code, {"success": status_code == 200, "data": {"gstin": gstin, "status": status}}
+
+    monkeypatch.setattr(settings, "gst_api_mock", True)
+    monkeypatch.setattr(gst, "_call_gstverify", answer)
+    return calls
+
+
+def test_an_active_supplier_gstin_is_accepted(client, users, vendor, monkeypatch):
+    calls = _registry(monkeypatch)
+    res = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 1000)])
+    assert res.status_code == 201, res.text
+    assert calls == ["27AAGFQ1234C1ZO"]
+
+
+@pytest.mark.parametrize("status", ["Cancelled", "Suspended"])
+def test_a_supplier_gstin_that_is_not_active_is_refused(client, users, vendor, monkeypatch, status):
+    _registry(monkeypatch, status=status)
+    res = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 1000)])
+    assert res.status_code == 400 and f"is {status} in the GST registry" in res.json()["detail"]
+
+
+def test_a_supplier_gstin_missing_from_the_registry_is_refused(client, users, vendor, monkeypatch):
+    _registry(monkeypatch, status_code=404)
+    res = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 1000)], supplier_gstin="29AAGFQ1234C1ZK")
+    assert res.status_code == 400 and "29AAGFQ1234C1ZK is not in the GST registry" in res.json()["detail"]
+
+
+def test_a_registry_outage_does_not_block_the_invoice(client, users, vendor, monkeypatch):
+    from app.config import settings
+    from app.routers import gst
+
+    def down(gstin):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(settings, "gst_api_mock", True)
+    monkeypatch.setattr(gst, "_call_gstverify", down)
+    assert bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 1000)]).status_code == 201
+    _registry(monkeypatch, status_code=503)
+    assert bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 1000)], number="B-9").status_code == 201
+
+
+def test_without_a_registry_set_up_nothing_is_checked(client, users, vendor, monkeypatch):
+    from app.routers import gst
+
+    calls = []
+    monkeypatch.setattr(gst, "_call_gstverify", lambda g: calls.append(g) or (200, {}))
+    assert bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 1000)]).status_code == 201
+    assert calls == []

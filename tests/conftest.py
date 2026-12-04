@@ -32,6 +32,7 @@ from app.database import Base, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Client, Project, Service, User, UserRole  # noqa: E402
 from app.services.agents import ensure_house_agent, house_agent  # noqa: E402
+from app.services.cash_agents import ensure_group_co_cash_agent  # noqa: E402
 
 assert settings.database_url == TEST_DATABASE_URL, "settings did not pick up the test database"
 
@@ -105,10 +106,21 @@ def _schema():
 
 
 @pytest.fixture(autouse=True)
+def _no_live_gst_registry(monkeypatch):
+    # Tests never call the real GST registry or PAN check; a test that needs one turns on mock mode.
+    monkeypatch.setattr(settings, "gst_api_key", "")
+    monkeypatch.setattr(settings, "gst_api_mock", False)
+    monkeypatch.setattr(settings, "sandbox_api_key", "")
+    monkeypatch.setattr(settings, "sandbox_api_secret", "")
+    monkeypatch.setattr(settings, "sandbox_api_mock", False)
+
+
+@pytest.fixture(autouse=True)
 def _clean_tables():
     # The app guarantees the in-house "Opti" agent exists (created at startup).
     with SessionLocal() as session:
         ensure_house_agent(session)
+        ensure_group_co_cash_agent(session)
         session.add(Service(title=DEFAULT_SERVICE_TITLE, description="Monthly finance retainer", sac_code="998311", gst_rate=18))
         session.commit()
     yield

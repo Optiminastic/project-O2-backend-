@@ -48,6 +48,8 @@ class Project(Base, TimestampMixin):
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     # The last "V01" handed to a vendor on this project; never reused, even after a vendor is removed.
     last_vendor_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # When the client MOU was last emailed to the client; null until it is sent.
+    mou_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     client: Mapped["Client | None"] = relationship()  # noqa: F821
     service: Mapped["Service | None"] = relationship()  # noqa: F821

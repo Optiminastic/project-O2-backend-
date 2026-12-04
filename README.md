@@ -32,6 +32,7 @@ Every client and every invoice is credited to an agent.
 
 - TDS always applies to client invoices (no on/off switch). The default rate is 2% (section 194C, or 194J for technical services); it can be changed per invoice.
 - Each referral agent's page has **Download MOU (PDF)**: a one-page Memorandum of Understanding with the agent's commission %, when commission is earned and paid, TDS on commission (section 194H, 2%), bank details and signature blocks. Not offered for the in-house agent. Needs `COMPANY_LEGAL_NAME`. Code: `app/services/agent_mou.py` (reportlab).
+- Each project's **Client** tab has **Download MOU** and **Send MOU to client**: Optiminastic's standard client MOU, filled in from the client record, with Annexure 1 (scope of work) built from the project's services, SAC codes, start month and contract value. Our signatory and notice email come from `COMPANY_SIGNATORY_NAME`, `COMPANY_SIGNATORY_DESIGNATION`, `COMPANY_SIGNATORY_EMAIL`, `COMPANY_LEGAL_EMAIL` and `COMPANY_LEGAL_STATUS`. Code: `app/services/client_mou.py`.
 
 ## Client receipts
 
@@ -61,7 +62,7 @@ The portal mirrors these rules on its inputs (`frontend/lib/validation.ts`) so t
 
 Taxation (CEO/CFO/Finance Manager, `?month=`): `GET /api/taxation/summary`, `GET /api/taxation/gst/sales`, `GET /api/taxation/gst/purchases`, `GET /api/taxation/tds/clients`, `GET /api/taxation/tds/vendors`, `PATCH /api/taxation/client-tds/{payment_id}/certificate`, `PATCH /api/taxation/vendor-tds/{vendor_invoice_id}/deposit`. Vendor bills take `gst_rate` (0/5/12/18/28/40), `is_interstate` and `tds_section`.
 
-Projects: `GET/POST /api/projects` (`?month=` shows projects running that month), `GET/PATCH/DELETE /api/projects/{id}` (delete refused once vendors have invoiced it), `GET /api/projects/{id}/vendors/{vendor_id}/work-order.pdf` (first download assigns the WO number), `POST .../work-order/send` (emails the PDF; `emailed: false` when SMTP is not set up). Vendor invoices take an optional `project_id`.
+Projects: `GET/POST /api/projects` (`?month=` shows projects running that month), `GET/PATCH/DELETE /api/projects/{id}` (delete refused once vendors have invoiced it), `GET /api/projects/{id}/vendors/{vendor_id}/work-order.pdf` (first download assigns the WO number), `POST .../work-order/send` (emails the PDF; `emailed: false` when SMTP is not set up), `GET /api/projects/{id}/mou.pdf` (the client MOU) and `POST /api/projects/{id}/mou/send` (emails it to the client, CC'd to the client's CC emails, and records `mou_sent_at`; never sent automatically). Vendor invoices take an optional `project_id`.
 
 Vendors: `POST /api/vendors` requires `business_name`, `email`, `gst_number`, `address`, `msme` (true/false) and at least one `bank_accounts` entry; `msme_number` (dropped when `msme` is false), `coi`, `phone` and `pan` are optional, and the PAN is taken from the GSTIN when left out. `PATCH /api/vendors/{id}` sends only what changes but cannot blank a required field or leave no bank account.
 
@@ -91,13 +92,14 @@ Each project bills one or more services (`project_services`), and every new invo
 - Clients carry `msme` (yes/no) and an optional Udyam `msme_number`, kept only while `msme` is true.
 - Code: `app/services/service_catalog.py` (`project_invoice_fields`), `app/services/projects.py`, `app/routers/projects.py`, `app/routers/invoices.py`, `app/services/bulk_invoices.py`.
 
-## Client documents
+## Client MOU and CC emails
 
-Each client can carry one MOU and one proposal file (PDF, PNG, JPG or WebP, up to 10 MB).
+Each client can carry one signed MOU (PDF, PNG, JPG or WebP, up to 10 MB), shown on the client's MOU tab.
 
-- `POST /clients/{id}/documents/{kind}` (multipart `file`) uploads or replaces; `GET` downloads; `DELETE` removes. `kind` is `mou` or `proposal`.
+- `POST /clients/{id}/mou` (multipart `file`) uploads or replaces; `GET` downloads; `DELETE` removes.
 - Uploading and removing follow the client edit roles (Finance Manager, CFO, CEO); anyone signed in can download.
-- `ClientOut` shows `mou_name` and `proposal_name`; storage paths are never returned.
+- `ClientOut` shows `mou_name`; storage paths are never returned.
+- `cc_emails` (up to 10) are copied on the client's invoice emails; the email goes to the client's main `email`.
 
 ## Vendor bills
 
@@ -107,7 +109,38 @@ Each client can carry one MOU and one proposal file (PDF, PNG, JPG or WebP, up t
 - Creating a bill: a missing `tds_section` uses the vendor's usual section, and IGST is decided by the supplier GSTIN's state against ours (`is_interstate` counts only when the state is unknown), as for client invoices.
 - Each bill shows `last_paid_at`: when the latest released payout covering it went out.
 - Ask O2 reads an attached bill with `read_vendor_bill` before recording it, instead of guessing from the file name.
-- Code: `app/services/bill_reader.py`, `app/routers/vendors.py`.
+- The supplier GSTIN of an invoice with GST is checked with the GST registry when GSTVerify is set up: a GSTIN the registry does not know, or one that is not Active (cancelled, suspended), is refused with 400. With no provider, or when the lookup fails, the invoice is saved: an outage never blocks recording.
+- In the app, an uploaded invoice must match the form before saving: the supplier is the vendor, and the business name, GSTIN, invoice number, date and UPS codes (with their amounts, within a rupee) are those read from the file. Otherwise saving is refused as an incorrect invoice. Only fields the model could read are compared.
+- Code: `app/services/bill_reader.py`, `app/routers/vendors.py`, `app/routers/gst.py` (`purchase_gstin_problem`).
+
+## Cash and cash agents
+
+- Cash agents (`/cash/agents`) are kept apart from referral agents: name, phone and commission %. The built-in Group Co agent earns 0%, cannot be given a commission and stays active. Finance Managers, the CFO and the CEO add and edit them.
+- Every cash entry (`POST /cash`) is recorded through an active cash agent (`cash_agent_id`); the agent's commission is saved on the entry. A cash receipt also names the vendor (`vendor_id`), and every UPS code on it must be that vendor's.
+- The cash on a UPS code can never go past the code's amount (its agreed cost), each way: received and paid out are capped separately.
+- `GET /cash/codes?vendor_id=` lists one vendor's codes, each with its amount and the cash it has carried each way.
+- Cash outward entries made before cash agents keep their referral agent's name.
+- Code: `app/routers/cash.py`, `app/services/cash_agents.py`, `app/models/cash.py`.
+
+## Profit
+
+- Profit is client invoices (proformas included, cancelled excluded) less vendor invoices, before GST. A project's rate is its profit as a percentage of what the client is invoiced.
+- `GET /dashboard/profit` (CEO and CFO) gives the month's invoice value, vendor cost, profit and rate, and every project under the 9.4% alert rate, lowest first; under 1% is the minimum and shows in red.
+- The CEO's dashboard and the Audit page show these projects as a profit alert.
+- Code: `app/services/profit.py` (`PROFIT_ALERT_RATE`, `PROFIT_MINIMUM_RATE`).
+
+## TDS checks
+
+- **Vendor PAN.** A vendor whose PAN is invalid, or inoperative because it is not linked to Aadhaar, has TDS deducted at 20% (or the section's rate when higher).
+- The PAN (or the one inside the GSTIN) is looked up with Sandbox (`POST /kyc/pan/search`) when an invoice is recorded, and the result is kept on the vendor for 30 days.
+- `POST /vendors/{id}/pan-check` looks it up now. Changing a vendor's PAN or GSTIN clears the last result.
+- Set `SANDBOX_API_KEY` and `SANDBOX_API_SECRET` to turn it on. Without them, or when Sandbox is down, the section's rate applies and invoices are never held up.
+- Only the outcome is kept. The name, contact details and Aadhaar digits Sandbox returns are discarded.
+- The old non-filer check (section 206AB) is not done: it was omitted from 1 April 2025.
+- **Client Form 16A.** `POST /taxation/client-tds-certificates` (form fields and the file) records a client's certificate for one quarter of a financial year.
+- It is compared with the TDS on that client's receipts paid in the quarter: matched (within a rupee), short (the client has not deposited all they kept back) or excess (a receipt is missing TDS).
+- Saving it writes the certificate number on those receipts. Removing it clears them.
+- Code: `app/services/pan_check.py`, `app/services/sandbox_api.py`, `app/services/client_tds_certificates.py`.
 
 ## Ask O2 assistant
 

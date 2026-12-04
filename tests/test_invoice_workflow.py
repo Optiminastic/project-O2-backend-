@@ -325,3 +325,16 @@ def test_e_invoice_is_not_applicable_on_a_proforma_and_pending_once_issued(clien
     issued = res.json()["invoice"]
     assert issued["e_invoice_status"] == "Pending"
     assert issued["irn"] is None
+
+
+def test_invoice_email_goes_to_the_client_with_cc_addresses_copied(client, users, client_row, db, monkeypatch):
+    from app.services import invoice_workflow
+
+    sent = {}
+    monkeypatch.setattr(invoice_workflow, "send_invoice_link_email", lambda **kw: sent.update(kw) or True)
+    client_row.cc_emails = "ap@acme.example,cfo@acme.example"
+    db.commit()
+    inv = create_proforma(client, users["exec"], client_row)
+    send(client, users["coordinator"], inv["id"])
+    assert sent["to_email"] == client_row.email
+    assert sent["cc"] == ["ap@acme.example", "cfo@acme.example"]

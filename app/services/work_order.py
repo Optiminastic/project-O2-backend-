@@ -22,7 +22,7 @@ from app.services.invoice_workflow import format_inr
 CONTRACTOR_TDS_RATE = 2.0
 
 
-def _money(amount: float) -> str:
+def pdf_money(amount: float) -> str:
     # The built-in PDF fonts have no rupee glyph, so print "Rs." rather than a blank box.
     return format_inr(amount).replace("₹", "Rs. ")
 
@@ -36,7 +36,7 @@ def work_order_terms(project: Project, pv: ProjectVendor) -> list[tuple[str, str
     return [
         ("Project", f"{project.code} - {project.title}"),
         ("Brand", project.brand or "-"),
-        ("Agreed cost", f"{_money(pv.agreed_cost)} plus GST as applicable"),
+        ("Agreed cost", f"{pdf_money(pv.agreed_cost)} plus GST as applicable"),
         ("Start date", _date(project.start_date)),
         ("End date", _date(project.end_date)),
         ("Report due by", _date(project.expected_report_date)),
@@ -45,7 +45,7 @@ def work_order_terms(project: Project, pv: ProjectVendor) -> list[tuple[str, str
 
 def work_order_services(pv: ProjectVendor) -> list[tuple[str, str, str, str]]:
     """(code, service, SAC, agreed cost) for each service the vendor delivers, in print order."""
-    return [(line.code, line.service.title, line.service.sac_code or "-", _money(line.agreed_cost)) for line in pv.services]
+    return [(line.code, line.service.title, line.service.sac_code or "-", pdf_money(line.agreed_cost)) for line in pv.services]
 
 
 def work_order_conditions(pv: ProjectVendor) -> list[str]:

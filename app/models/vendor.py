@@ -1,6 +1,6 @@
-from datetime import date
+from datetime import date, datetime
 
-from sqlalchemy import Column, String, Table, Text, Float, Boolean, Date, ForeignKey, Enum as SAEnum
+from sqlalchemy import Column, String, Table, Text, Float, Boolean, Date, DateTime, ForeignKey, Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -30,6 +30,10 @@ class Vendor(Base, TimestampMixin):
 
     gst_number: Mapped[str | None] = mapped_column(String(30), nullable=True)
     pan: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # The PAN check (services/pan_check.py): operative, inoperative or invalid, and when it was
+    # looked up. An inoperative or invalid PAN means TDS at the higher rate. Null: never checked.
+    pan_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    pan_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # MSME registered (Yes/No). The Udyam number is optional even then.
     msme: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # Udyam registration number. Kept only for MSME-registered vendors.

@@ -14,8 +14,8 @@ class Client(Base, TimestampMixin):
     business_name: Mapped[str] = mapped_column(String(200), index=True)
     legal_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     email: Mapped[str] = mapped_column(String(255))
-    # More addresses that receive the client's invoices, comma separated.
-    other_emails: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Addresses copied (CC) on the client's invoice emails, comma separated. The column keeps its old name.
+    cc_emails: Mapped[str | None] = mapped_column("other_emails", Text, nullable=True)
     phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
     billing_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     gst_number: Mapped[str | None] = mapped_column(String(30), nullable=True)
@@ -25,11 +25,9 @@ class Client(Base, TimestampMixin):
     msme_number: Mapped[str | None] = mapped_column(String(40), nullable=True)
     category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # The signed MOU and the proposal sent to the client, when uploaded (PDF or image).
+    # The signed MOU, when uploaded (PDF or image).
     mou_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     mou_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    proposal_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    proposal_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
     # The referral agent who introduced this client. Mandatory: direct clients
     # belong to the in-house agent "Opti" (no commission).

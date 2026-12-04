@@ -1,9 +1,9 @@
 from datetime import date
 from typing import Annotated
 
-from pydantic import BaseModel, BeforeValidator, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
 
-from app.schemas.fields import PastDate, TaxDocumentNumber, blank_to_none
+from app.schemas.fields import PastDate, PositiveMoney, TaxDocumentNumber, blank_to_none
 
 Reference = Annotated[TaxDocumentNumber | None, BeforeValidator(blank_to_none)]
 
@@ -121,3 +121,43 @@ class DepositIn(BaseModel):
     def _complete(self):
         _both_or_neither(self.challan_number, self.deposited_on, "challan")
         return self
+
+
+# "2026-27": a financial year from April 2026 to March 2027.
+FINANCIAL_YEAR_PATTERN = r"^[0-9]{4}-[0-9]{2}$"
+
+
+class ClientTdsCertificateIn(BaseModel):
+    """A client's Form 16A for one quarter. Sent as form fields with the certificate file."""
+
+    client_id: int
+    financial_year: Annotated[str, Field(pattern=FINANCIAL_YEAR_PATTERN)]
+    quarter: Annotated[int, Field(ge=1, le=4)]
+    certificate_number: TaxDocumentNumber
+    certificate_date: PastDate
+    tds_amount: PositiveMoney
+
+    @model_validator(mode="after")
+    def _consecutive_years(self):
+        start, end = int(self.financial_year[:4]), int(self.financial_year[5:])
+        if (start + 1) % 100 != end:
+            raise ValueError(f"Financial year {self.financial_year} is not two years in a row, like 2026-27.")
+        return self
+
+
+class ClientTdsCertificateOut(BaseModel):
+    id: int
+    client_id: int
+    client_name: str
+    financial_year: str
+    quarter: int
+    certificate_number: str
+    certificate_date: date
+    tds_amount: float
+    file_name: str
+    # The TDS on the client's receipts paid in the quarter, and how many receipts.
+    recorded_tds: float
+    receipts: int
+    # Certificate less receipts: below zero is TDS the client has not deposited.
+    difference: float
+    status: str

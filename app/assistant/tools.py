@@ -44,7 +44,8 @@ def _d(name: str, path: str, description: str) -> Tool:
 
 TOOLS: tuple[Tool, ...] = (
     # Lookups
-    _r("dashboard_summary", "/dashboard/summary", "Headline numbers: receivable, payable, pending approvals, GST to pay."),
+    _r("dashboard_summary", "/dashboard/summary", "Headline numbers: receivable, payable, pending approvals, GST payable."),
+    _r("profit_overview", "/dashboard/profit", "Profit (client invoices less vendor invoices, before GST) for a month, and the projects under the 9.4% CEO alert rate or the 1% minimum. CEO and CFO only."),
     _r("list_projects", "/projects", "List projects."),
     _r("get_project", "/projects/{project_id}", "One project with its services, vendors, UPS codes, billing and margins."),
     _r("list_clients", "/clients", "List clients."),
@@ -73,15 +74,19 @@ TOOLS: tuple[Tool, ...] = (
     _w("create_client", "POST", "/clients", "Create a client.", "Create client {business_name}"),
     _w("update_client", "PATCH", "/clients/{client_id}", "Edit a client.", "Update client {client_id}"),
     _w("delete_client", "DELETE", "/clients/{client_id}", "Delete a client.", "Delete client {client_id}"),
-    _w("attach_client_document", "POST", "/clients/{client_id}/documents/{kind}",
-       "Attach the client's MOU or proposal file. Needs file_id.",
+    _w("attach_client_mou", "POST", "/clients/{client_id}/mou",
+       "Attach (or replace) the client's signed MOU file. Needs file_id.",
        "Attach the {kind} to client {client_id}", file_field="file"),
-    _w("remove_client_document", "DELETE", "/clients/{client_id}/documents/{kind}",
-       "Remove a client's MOU or proposal file.", "Remove the {kind} from client {client_id}"),
+    _w("remove_client_mou", "DELETE", "/clients/{client_id}/mou",
+       "Remove a client's MOU file.", "Remove the MOU from client {client_id}"),
     # Vendors
     _w("create_vendor", "POST", "/vendors", "Onboard a vendor.", "Onboard vendor {business_name}"),
     _w("update_vendor", "PATCH", "/vendors/{vendor_id}", "Edit a vendor.", "Update vendor {vendor_id}"),
     _w("verify_vendor", "POST", "/vendors/{vendor_id}/verify", "Mark a vendor verified.", "Verify vendor {vendor_id}"),
+    _w("check_vendor_pan", "POST", "/vendors/{vendor_id}/pan-check",
+       "Look up a vendor's PAN now: operative, inoperative (not linked to Aadhaar) or invalid. "
+       "An inoperative or invalid PAN means TDS at 20% on their invoices.",
+       "Check the PAN of vendor {vendor_id}"),
     _w("set_vendor_services", "PUT", "/vendors/{vendor_id}/services",
        "Set the services a vendor provides.", "Set the services {vendor_id} provides"),
     _rf("read_vendor_bill", "/vendors/{vendor_id}/invoices/read",
@@ -125,7 +130,8 @@ TOOLS: tuple[Tool, ...] = (
     _d("invoice_document", "/invoices/{invoice_id}/document", "Download an invoice PDF."),
     _d("work_order_pdf", "/projects/{project_id}/vendors/{vendor_id}/work-order.pdf", "Download a vendor's work order PDF."),
     _d("vendor_bill_file", "/vendors/invoices/{invoice_id}/document", "Download a vendor's bill file."),
-    _d("client_document", "/clients/{client_id}/documents/{kind}", "Download a client's MOU or proposal."),
+    _d("client_form16a_file", "/taxation/client-tds-certificates/{certificate_id}/file", "Download a client's Form 16A file."),
+    _d("client_mou", "/clients/{client_id}/mou", "Download a client's signed MOU."),
     # ---- Phase 2 ----
     # More lookups
     _r("dashboard_revenue", "/dashboard/revenue", "Revenue over time."),
@@ -134,6 +140,8 @@ TOOLS: tuple[Tool, ...] = (
     _r("gst_sales_register", "/taxation/gst/sales", "GST on sales (output tax) register."),
     _r("gst_purchases_register", "/taxation/gst/purchases", "GST on purchases (input credit) register."),
     _r("tds_clients_register", "/taxation/tds/clients", "TDS that clients deducted from our receipts."),
+    _r("client_form16a_list", "/taxation/client-tds-certificates",
+       "Clients' Form 16A by quarter, each compared with the TDS on their receipts (matched, short or excess)."),
     _r("tds_vendors_register", "/taxation/tds/vendors", "TDS we deducted from vendor bills."),
     _r("taxation_receipts", "/taxation/receipts", "Client receipts, for taxation."),
     _r("gst_calculator", "/taxation/gst/preview", "Work out GST on an amount."),
@@ -142,9 +150,9 @@ TOOLS: tuple[Tool, ...] = (
     _r("list_bank_statements", "/verification/statements", "Uploaded bank statements."),
     _r("get_bank_statement", "/verification/statements/{statement_id}", "One bank statement with its transactions and matches."),
     _r("list_banks", "/banks", "Optiminastic's own bank accounts."),
-    _r("list_cash_entries", "/cash", "Cash received and cash paid out to agents, against UPS codes; filter by direction IN or OUT and month."),
-    _r("list_cash_ups_codes", "/cash/codes", "Every UPS code that cash can be recorded against."),
-    _r("list_cash_agents", "/cash/agents", "Active agents that cash can be paid out to."),
+    _r("list_cash_entries", "/cash", "Cash received from vendors and cash paid out, through cash agents, against UPS codes; filter by direction IN or OUT and month."),
+    _r("list_cash_ups_codes", "/cash/codes", "UPS codes cash can be recorded against (filter by vendor_id), with each one's amount and the cash it has carried each way."),
+    _r("list_cash_agents", "/cash/agents", "Cash agents (name, phone, commission %), including the built-in Group Co agent at 0%."),
     _r("cash_overview", "/cash/overview", "Month by month: total invoice value (taxable and GST), cash received and cash paid out."),
     _r("list_agents", "/agents", "Sales agents."),
     _r("get_agent", "/agents/{agent_id}", "One sales agent."),
@@ -177,6 +185,12 @@ TOOLS: tuple[Tool, ...] = (
     # Taxation
     _w("record_client_tds_certificate", "PATCH", "/taxation/client-tds/{payment_id}/certificate",
        "Record the TDS certificate a client gave for a payment.", "Record the TDS certificate for payment #{payment_id}"),
+    _w("record_client_form16a", "POST", "/taxation/client-tds-certificates",
+       "Record a client's Form 16A for a quarter (financial_year like 2026-27, quarter 1 to 4) with the TDS it shows. "
+       "Needs file_id. It is compared with the TDS on the client's receipts in that quarter.",
+       "Record Form 16A {certificate_number} for client {client_id}", file_field="file"),
+    _w("remove_client_form16a", "DELETE", "/taxation/client-tds-certificates/{certificate_id}",
+       "Remove a client's Form 16A recorded by mistake.", "Remove Form 16A #{certificate_id}"),
     _w("record_vendor_tds_deposit", "PATCH", "/taxation/vendor-tds/{vendor_invoice_id}/deposit",
        "Record that the TDS on a vendor bill was deposited.", "Record the TDS deposit for vendor bill {vendor_invoice_id}"),
     # Reports
@@ -195,7 +209,9 @@ TOOLS: tuple[Tool, ...] = (
     _w("create_bank", "POST", "/banks", "Add an Optiminastic bank account.", "Add bank account {name}"),
     _w("update_bank", "PATCH", "/banks/{bank_id}", "Edit an Optiminastic bank account.", "Update bank account {bank_id}"),
     _w("delete_bank", "DELETE", "/banks/{bank_id}", "Remove an Optiminastic bank account.", "Remove bank account {bank_id}"),
-    _w("record_cash", "POST", "/cash", "Record cash received, or cash paid out to an agent, against UPS codes (divided equally).", "Record cash of {amount}"),
+    _w("record_cash", "POST", "/cash", "Record cash received from a vendor (needs vendor_id and only that vendor's UPS codes), or cash paid out, through a cash agent (cash_agent_id), against UPS codes (divided equally). The cash on a UPS code cannot go past its amount.", "Record cash of {amount}"),
+    _w("create_cash_agent", "POST", "/cash/agents", "Add a cash agent: name, phone and commission %.", "Add cash agent {name}"),
+    _w("update_cash_agent", "PATCH", "/cash/agents/{agent_id}", "Change a cash agent's name, phone, commission % or active state. Group Co stays at 0% and active.", "Update cash agent {agent_id}"),
     _w("delete_cash_entry", "DELETE", "/cash/{entry_id}", "Delete a cash entry recorded by mistake.", "Delete cash entry {entry_id}"),
     # Agents
     _w("create_agent", "POST", "/agents", "Add a sales agent.", "Add agent {business_name}"),

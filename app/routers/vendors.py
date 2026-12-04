@@ -6,6 +6,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.routers.gst import purchase_gstin_problem
 from app.database import get_db
 from app.core.deps import get_current_user, require_roles
 from app.models import (
@@ -35,7 +36,7 @@ from app.schemas.vendor import (
 from app.schemas.project import VendorAssignmentOut
 from app.schemas.misc import PayableLineOut, VendorPayableOut
 from app.assistant import llm
-from app.services import bill_reader, storage
+from app.services import bill_reader, pan_check, storage
 from app.services.vendor_payouts import bill_dues
 from app.services.taxation import (
     DEFAULT_VENDOR_TDS_SECTION,
@@ -118,12 +119,42 @@ def update_vendor(
     vendor = assert_visible(db.get(Vendor, vendor_id), user)
     assert_may_manage(user, vendor.is_group_company or bool(payload.is_group_company))
     changes = payload.model_dump(exclude_unset=True, exclude={"bank_accounts"})
+    pan_before = pan_check.vendor_pan(vendor)
     for k, v in changes.items():
         if v is None and k in REQUIRED_FIELDS:
             continue
         setattr(vendor, k, v)
+    if pan_check.vendor_pan(vendor) != pan_before:
+        # A different PAN: the last check was about the old one.
+        vendor.pan_status = None
+        vendor.pan_checked_at = None
     if payload.bank_accounts is not None:
         vendor.bank_accounts = _bank_accounts(payload.bank_accounts)
+    db.commit()
+    db.refresh(vendor)
+    return vendor
+
+
+@router.post("/{vendor_id}/pan-check", response_model=VendorOut)
+def check_vendor_pan(
+    vendor_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+):
+    """Look up the vendor's PAN now: operative, inoperative (not linked to Aadhaar) or invalid.
+
+    Invoices recorded for a vendor with an inoperative or invalid PAN deduct TDS at 20%.
+    """
+    vendor = assert_visible(db.get(Vendor, vendor_id), user)
+    if not pan_check.vendor_pan(vendor):
+        raise HTTPException(400, "This vendor has no PAN or GSTIN to check.")
+    if not pan_check.is_configured():
+        raise HTTPException(400, "The PAN check is not set up. Add SANDBOX_API_KEY and SANDBOX_API_SECRET to the API's settings.")
+    checked_before = vendor.pan_checked_at
+    status = pan_check.check_vendor(db, vendor, force=True)
+    if vendor.pan_checked_at == checked_before:
+        raise HTTPException(502, "The PAN check is unavailable right now. Try again shortly.")
+    log_action(db, user, "Checked vendor PAN", "Vendor", vendor.id, status)
     db.commit()
     db.refresh(vendor)
     return vendor
@@ -268,10 +299,16 @@ def create_vendor_invoice(
     assignments = billable_assignments(db, vendor.id, [line.assignment_id for line in payload.lines])
     amount = round(sum(line.amount for line in payload.lines), 2)
     supplier_gstin = payload.supplier_gstin or vendor.gst_number
+    if supplier_gstin and payload.gst_rate > 0:
+        problem = purchase_gstin_problem(supplier_gstin)
+        if problem:
+            raise HTTPException(400, problem)
     is_interstate = is_interstate_supply(supplier_gstin, settings.company_gstin, payload.is_interstate)
     gst = compute_gst(amount, payload.gst_rate, is_interstate)
     section_key = payload.tds_section or vendor.default_tds_section or DEFAULT_VENDOR_TDS_SECTION
     section = TDS_SECTIONS[section_key]
+    # An inoperative or invalid PAN raises TDS to 20%.
+    tds_rate = pan_check.tds_rate_for(section.rate, pan_check.check_vendor(db, vendor))
     inv = VendorInvoice(
         **payload.model_dump(
             exclude={"lines", "is_interstate", "tds_section", "supplier_gstin", "supplier_name", "supplier_address", "supplier_coi"}
@@ -290,8 +327,8 @@ def create_vendor_invoice(
         sgst=gst.sgst,
         igst=gst.igst,
         vendor_gstin=supplier_gstin,
-        tds_applicable=section.rate > 0,
-        tds_rate=section.rate,
+        tds_applicable=tds_rate > 0,
+        tds_rate=tds_rate,
     )
     inv.tds_amount = compute_tds(inv.invoice_amount, inv.tds_rate, inv.tds_applicable)
     inv.net_payable = vendor_net_payable(inv.invoice_amount, inv.gst_amount, inv.tds_amount)
@@ -299,7 +336,7 @@ def create_vendor_invoice(
     inv.commission_rate = vendor.commission_rate if payload.commission_rate is None else payload.commission_rate
     inv.commission_amount = round(inv.invoice_amount * inv.commission_rate / 100, 2)
     if inv.commission_amount > inv.net_payable:
-        raise HTTPException(400, "The commission is more than the vendor's net payable on this bill.")
+        raise HTTPException(400, "The commission is more than the vendor's net payable on this invoice.")
     inv.amount_payable = round(inv.net_payable - inv.commission_amount, 2)
     db.add(inv)
     db.flush()
@@ -323,7 +360,7 @@ async def read_vendor_bill(
     vendor = assert_visible(db.get(Vendor, vendor_id), user)
     content = await _bill_file(file)
     if not llm.is_configured():
-        raise HTTPException(503, "Reading bills needs the AI model, which is not set up. Fill the form in yourself.")
+        raise HTTPException(503, "Reading invoices needs the AI model, which is not set up. Fill the form in yourself.")
     try:
         return bill_reader.read_bill(
             content,
@@ -335,7 +372,7 @@ async def read_vendor_bill(
     except llm.AssistantUnavailable:
         raise HTTPException(502, "The AI model did not answer. Try again, or fill the form in yourself.")
     except bill_reader.BillUnreadable:
-        raise HTTPException(422, "This bill could not be read. Fill the form in yourself.")
+        raise HTTPException(422, "This invoice could not be read. Fill the form in yourself.")
 
 
 async def _bill_file(file: UploadFile) -> bytes:

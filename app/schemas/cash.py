@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.fields import Name, Percent, Phone
+
 
 class CashEntryCreate(BaseModel):
     direction: Literal["IN", "OUT"]
@@ -10,8 +12,10 @@ class CashEntryCreate(BaseModel):
     amount: float = Field(gt=0, le=1_000_000_000)
     # UPS codes (project vendor service ids); the amount is divided equally over them.
     assignment_ids: list[int] = Field(min_length=1, max_length=100)
-    # Required for cash outward: the agent the cash is paid to.
-    agent_id: int | None = None
+    # The cash agent who carried the cash, for both directions.
+    cash_agent_id: int
+    # Cash receipt only: the vendor the cash came from. Every UPS code must be that vendor's.
+    vendor_id: int | None = None
     note: str | None = Field(None, max_length=2000)
 
     @field_validator("assignment_ids")
@@ -35,8 +39,13 @@ class CashEntryOut(BaseModel):
     direction: str
     entry_date: date
     amount: float
-    agent_id: int | None
+    cash_agent_id: int | None
+    # The cash agent's name, or the referral agent's on an entry made before cash agents.
     agent_name: str | None
+    commission_rate: float
+    commission_amount: float
+    vendor_id: int | None
+    vendor_name: str | None
     note: str | None
     lines: list[CashLineOut]
     created_at: datetime
@@ -49,12 +58,38 @@ class UpsCodeOut(BaseModel):
     project_code: str
     project_title: str
     service_title: str
+    vendor_id: int
     vendor_name: str
+    # The UPS code's amount (agreed cost before GST): the most cash it can carry each way.
+    agreed_cost: float
+    cash_received: float
+    cash_paid: float
+
+
+class CashAgentCreate(BaseModel):
+    name: Name
+    phone: Phone
+    commission_rate: Percent
+
+
+class CashAgentUpdate(BaseModel):
+    """An edit sends only what changes. The Group Co agent keeps a 0% commission and stays active."""
+
+    name: Name | None = None
+    phone: Phone | None = None
+    commission_rate: Percent | None = None
+    is_active: bool | None = None
 
 
 class CashAgentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
-    business_name: str
+    name: str
+    phone: str | None
+    commission_rate: float
+    is_group_company: bool
+    is_active: bool
 
 
 class CashMonthOut(BaseModel):

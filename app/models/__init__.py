@@ -27,7 +27,8 @@ from app.models.report import VendorReport, EmailLog
 from app.models.approval import PaymentApproval, ApprovalAction, PayoutAllocation
 from app.models.verification import BankStatement, BankTransaction
 from app.models.audit import AuditLog
-from app.models.cash import CashEntry, CashEntryLine
+from app.models.cash import CashAgent, CashEntry, CashEntryLine
+from app.models.tax import ClientTdsCertificate
 from app.models.assistant import (
     ACTION_CANCELLED,
     ACTION_DONE,
@@ -45,6 +46,8 @@ from app.models.assistant import (
 )
 
 __all__ = [
+    "CashAgent",
+    "ClientTdsCertificate",
     "CashEntry",
     "CashEntryLine",
     "UserRole",

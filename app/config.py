@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     company_bank_account: str = "252122052018"
     company_bank_ifsc: str = "INDB0001075"
     company_bank_branch: str = "SakiNaka Branch"
+    # Who signs the client MOU for us, and where clients send legal notices.
+    company_legal_status: str = "Private Limited"
+    company_signatory_name: str = "Sakshi Jain"
+    company_signatory_designation: str = "Chief Financial Officer - CFO"
+    company_signatory_email: str = "sakshi@optiminastic.com"
+    company_legal_email: str = "legal@optiminastic.com"
     # Add Optiminastic's standard service list to the catalogue once, at startup.
     seed_service_catalogue: bool = True
 
@@ -75,6 +81,15 @@ class Settings(BaseSettings):
     gst_api_url: str = "https://gstverify.co.in/api/v1/verify"
     # Local demos only: return a canned GSTVerify-shaped response instead of calling the API.
     gst_api_mock: bool = False
+
+    # Vendor PAN check (Sandbox, https://sandbox.co.in). Whether a vendor's PAN is valid and
+    # operative (linked to Aadhaar); an invalid or inoperative PAN means TDS at the higher rate.
+    # Blank key or secret: no check, the TDS section's rate applies. Never log the key or secret.
+    sandbox_api_key: str = ""
+    sandbox_api_secret: str = ""
+    sandbox_api_url: str = "https://api.sandbox.co.in"
+    # Local demos only: every PAN comes back valid and operative, without calling Sandbox.
+    sandbox_api_mock: bool = False
 
     # Ask O2 assistant (OpenRouter, OpenAI-compatible chat completions). Blank key: the assistant
     # reports "not set up yet" and the rest of the app is unaffected. Never log the key.

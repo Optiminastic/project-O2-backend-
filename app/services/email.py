@@ -67,7 +67,13 @@ Attachment = tuple[str, bytes, str]  # (filename, content, MIME type such as "ap
 
 
 def send_email(
-    *, to_email: str, subject: str, text: str, html: str, attachments: list[Attachment] | None = None
+    *,
+    to_email: str,
+    subject: str,
+    text: str,
+    html: str,
+    attachments: list[Attachment] | None = None,
+    cc: list[str] | None = None,
 ) -> bool:
     """Send one email. Returns True only if it was actually sent over SMTP."""
     if not smtp_configured():
@@ -78,6 +84,8 @@ def send_email(
     msg["Subject"] = subject
     msg["From"] = formataddr((settings.smtp_from_name, settings.smtp_from_email))
     msg["To"] = to_email
+    if cc:
+        msg["Cc"] = ", ".join(cc)
     if settings.smtp_reply_to:
         msg["Reply-To"] = settings.smtp_reply_to
     msg.set_content(text)
@@ -110,6 +118,7 @@ def send_invoice_link_email(
     link_url: str,
     expires_days: int,
     ask_for_approval: bool,
+    cc: list[str] | None = None,
 ) -> bool:
     """Email a client a link to review a proforma or view an issued tax invoice."""
     sender = settings.company_legal_name or settings.smtp_from_name
@@ -145,7 +154,7 @@ def send_invoice_link_email(
     <a href="{e(link_url)}" style="color:#555">{e(link_url)}</a></p>
   <p style="color:#999;font-size:12px;margin-top:24px">This link expires in {expires_days} days.</p>
 </div>"""
-    return send_email(to_email=to_email, subject=subject, text=text, html=html)
+    return send_email(to_email=to_email, subject=subject, text=text, html=html, cc=cc)
 
 
 def send_work_order_email(

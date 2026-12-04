@@ -1,4 +1,4 @@
-"""Cash: cash received and cash paid out to agents, each against UPS codes, with a month-wise overview."""
+"""Cash: cash received from vendors and cash paid out, each through a cash agent against UPS codes, with a month-wise overview."""
 
 from datetime import date, datetime
 
@@ -10,15 +10,28 @@ from app.core.deps import get_current_user, require_roles
 from app.core.period import Period, month_period
 from app.core.rbac import NON_EXEC
 from app.database import get_db
-from app.models import Agent, ClientInvoice, InvoiceStatus, Project, ProjectVendor, ProjectVendorService, User, UserRole
-from app.models.cash import CASH_IN, CASH_OUT, CashEntry, CashEntryLine
-from app.schemas.cash import CashAgentOut, CashEntryCreate, CashEntryOut, CashLineOut, CashMonthOut, UpsCodeOut
+from app.models import ClientInvoice, InvoiceStatus, Project, ProjectVendor, ProjectVendorService, User, UserRole, Vendor
+from app.models.cash import CASH_IN, CASH_OUT, CashAgent, CashEntry, CashEntryLine
+from app.schemas.cash import (
+    CashAgentCreate,
+    CashAgentOut,
+    CashAgentUpdate,
+    CashEntryCreate,
+    CashEntryOut,
+    CashLineOut,
+    CashMonthOut,
+    UpsCodeOut,
+)
 from app.services.audit import log_action
+from app.services.cash_agents import cash_by_code
 from app.services.numbering import BUSINESS_TZ
 
 router = APIRouter(prefix="/cash", tags=["cash"])
 
 RECORD_ROLES = (*NON_EXEC, UserRole.FINANCE_EXECUTIVE)
+# A rupee amount within half a paisa is the same amount.
+PAISA_TOLERANCE = 0.005
+DIRECTION_NOUN = {CASH_IN: "cash received", CASH_OUT: "cash paid out"}
 
 
 def split_equally(amount: float, count: int) -> list[float]:
@@ -29,13 +42,18 @@ def split_equally(amount: float, count: int) -> list[float]:
 
 
 def _out(entry: CashEntry) -> CashEntryOut:
+    agent_name = entry.cash_agent.name if entry.cash_agent else (entry.agent.business_name if entry.agent else None)
     return CashEntryOut(
         id=entry.id,
         direction=entry.direction,
         entry_date=entry.entry_date,
         amount=entry.amount,
-        agent_id=entry.agent_id,
-        agent_name=entry.agent.business_name if entry.agent else None,
+        cash_agent_id=entry.cash_agent_id,
+        agent_name=agent_name,
+        commission_rate=entry.commission_rate or 0.0,
+        commission_amount=entry.commission_amount or 0.0,
+        vendor_id=entry.vendor_id,
+        vendor_name=entry.vendor.business_name if entry.vendor else None,
         note=entry.note,
         lines=[CashLineOut(assignment_id=l.assignment_id, code=l.assignment.code, amount=l.amount) for l in entry.lines],
         created_at=entry.created_at,
@@ -44,14 +62,21 @@ def _out(entry: CashEntry) -> CashEntryOut:
 
 def _with_details(db: Session):
     return db.query(CashEntry).options(
-        joinedload(CashEntry.agent), joinedload(CashEntry.lines).joinedload(CashEntryLine.assignment)
+        joinedload(CashEntry.cash_agent),
+        joinedload(CashEntry.vendor),
+        joinedload(CashEntry.agent),
+        joinedload(CashEntry.lines).joinedload(CashEntryLine.assignment),
     )
 
 
 @router.get("/codes", response_model=list[UpsCodeOut])
-def ups_codes(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    """Every UPS code, newest project first, to choose from."""
-    rows = (
+def ups_codes(
+    vendor_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    """Every UPS code (or one vendor's), newest project first, with the cash each has carried so far."""
+    q = (
         db.query(ProjectVendorService)
         .join(ProjectVendor, ProjectVendorService.project_vendor_id == ProjectVendor.id)
         .join(Project, ProjectVendor.project_id == Project.id)
@@ -60,9 +85,11 @@ def ups_codes(db: Session = Depends(get_db), _: User = Depends(get_current_user)
             joinedload(ProjectVendorService.project_vendor).joinedload(ProjectVendor.project),
             joinedload(ProjectVendorService.project_vendor).joinedload(ProjectVendor.vendor),
         )
-        .order_by(Project.id.desc(), ProjectVendorService.code)
-        .all()
     )
+    if vendor_id is not None:
+        q = q.filter(ProjectVendor.vendor_id == vendor_id)
+    rows = q.order_by(Project.id.desc(), ProjectVendorService.code).all()
+    carried = cash_by_code(db, [r.id for r in rows])
     return [
         UpsCodeOut(
             id=r.id,
@@ -71,17 +98,65 @@ def ups_codes(db: Session = Depends(get_db), _: User = Depends(get_current_user)
             project_code=r.project_vendor.project.code,
             project_title=r.project_vendor.project.title,
             service_title=r.service.title if r.service else "",
+            vendor_id=r.project_vendor.vendor_id,
             vendor_name=r.project_vendor.vendor.business_name if r.project_vendor.vendor else "",
+            agreed_cost=r.agreed_cost or 0.0,
+            cash_received=round(carried.get((r.id, CASH_IN), 0.0), 2),
+            cash_paid=round(carried.get((r.id, CASH_OUT), 0.0), 2),
         )
         for r in rows
     ]
 
 
+# ---------- Cash agents ----------
+
+
 @router.get("/agents", response_model=list[CashAgentOut])
 def cash_agents(db: Session = Depends(get_db), _: User = Depends(require_roles(*RECORD_ROLES))):
-    """Active agents cash can be paid out to (finance executives cannot open the full agents list)."""
-    rows = db.query(Agent).filter(Agent.is_active.is_(True)).order_by(Agent.is_house, Agent.business_name).all()
-    return [CashAgentOut(id=a.id, business_name=a.business_name) for a in rows]
+    """Every cash agent, Group Co first, then active ones by name."""
+    return (
+        db.query(CashAgent)
+        .order_by(CashAgent.is_group_company.desc(), CashAgent.is_active.desc(), CashAgent.name)
+        .all()
+    )
+
+
+@router.post("/agents", response_model=CashAgentOut, status_code=201)
+def create_cash_agent(payload: CashAgentCreate, db: Session = Depends(get_db), user: User = Depends(require_roles(*NON_EXEC))):
+    agent = CashAgent(name=payload.name, phone=payload.phone, commission_rate=payload.commission_rate)
+    db.add(agent)
+    db.flush()
+    log_action(db, user, "Created cash agent", "CashAgent", agent.id, f"{agent.name} · {agent.commission_rate}%")
+    db.commit()
+    db.refresh(agent)
+    return agent
+
+
+@router.patch("/agents/{agent_id}", response_model=CashAgentOut)
+def update_cash_agent(
+    agent_id: int,
+    payload: CashAgentUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*NON_EXEC)),
+):
+    agent = db.get(CashAgent, agent_id)
+    if agent is None:
+        raise HTTPException(404, "Cash agent not found")
+    changes = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    if agent.is_group_company:
+        if changes.get("commission_rate", 0) != 0:
+            raise HTTPException(400, f"{agent.name} earns no commission; its rate stays at 0%.")
+        if changes.get("is_active") is False:
+            raise HTTPException(400, f"{agent.name} is built in and cannot be made inactive.")
+    for key, value in changes.items():
+        setattr(agent, key, value)
+    log_action(db, user, "Updated cash agent", "CashAgent", agent.id, agent.name)
+    db.commit()
+    db.refresh(agent)
+    return agent
+
+
+# ---------- Cash entries ----------
 
 
 @router.get("", response_model=list[CashEntryOut])
@@ -99,44 +174,87 @@ def list_entries(
     return [_out(e) for e in q.order_by(CashEntry.entry_date.desc(), CashEntry.id.desc()).all()]
 
 
+def _cash_agent(db: Session, agent_id: int) -> CashAgent:
+    agent = db.get(CashAgent, agent_id)
+    if agent is None:
+        raise HTTPException(404, "Cash agent not found")
+    if not agent.is_active:
+        raise HTTPException(400, f"{agent.name} is inactive, so cash cannot be recorded through them.")
+    return agent
+
+
+def _receipt_vendor(db: Session, payload: CashEntryCreate, codes: list[ProjectVendorService]) -> Vendor | None:
+    """A cash receipt names the vendor the cash came from, and only that vendor's UPS codes."""
+    if payload.direction == CASH_OUT:
+        if payload.vendor_id is not None:
+            raise HTTPException(400, "Only a cash receipt names a vendor.")
+        return None
+    if payload.vendor_id is None:
+        raise HTTPException(400, "Choose the vendor the cash was received from.")
+    vendor = db.get(Vendor, payload.vendor_id)
+    if vendor is None:
+        raise HTTPException(404, "Vendor not found")
+    others = [c.code for c in codes if c.project_vendor.vendor_id != vendor.id]
+    if others:
+        raise HTTPException(400, f"{', '.join(others)} {'is' if len(others) == 1 else 'are'} not {vendor.business_name}'s UPS code{'s' if len(others) > 1 else ''}.")
+    return vendor
+
+
+def _check_within_ups_amount(db: Session, direction: str, shares: dict[int, float], by_id: dict[int, ProjectVendorService]) -> None:
+    """The cash on a UPS code, each way, can never go past the code's amount (its agreed cost)."""
+    carried = cash_by_code(db, list(shares))
+    noun = DIRECTION_NOUN[direction]
+    for aid, share in shares.items():
+        code = by_id[aid]
+        limit = code.agreed_cost or 0.0
+        before = carried.get((aid, direction), 0.0)
+        if before + share > limit + PAISA_TOLERANCE:
+            left = max(limit - before, 0.0)
+            raise HTTPException(
+                400,
+                f"{code.code}: ₹{share:,.2f} more takes the {noun} to ₹{before + share:,.2f}, over its ₹{limit:,.2f} amount"
+                f" (₹{left:,.2f} left). Lower the amount or choose more UPS codes.",
+            )
+
+
 @router.post("", response_model=CashEntryOut, status_code=201)
 def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: User = Depends(require_roles(*RECORD_ROLES))):
     today = datetime.now(BUSINESS_TZ).date()
     if payload.entry_date > today:
         raise HTTPException(400, "The date cannot be in the future.")
-    codes = db.query(ProjectVendorService).filter(ProjectVendorService.id.in_(payload.assignment_ids)).all()
+    codes = (
+        db.query(ProjectVendorService)
+        .options(joinedload(ProjectVendorService.project_vendor))
+        .filter(ProjectVendorService.id.in_(payload.assignment_ids))
+        .all()
+    )
     if len(codes) != len(payload.assignment_ids):
         raise HTTPException(404, "UPS code not found")
-
-    agent = None
-    if payload.direction == CASH_OUT:
-        if payload.agent_id is None:
-            raise HTTPException(400, "Choose the agent the cash is paid to.")
-        agent = db.get(Agent, payload.agent_id)
-        if agent is None:
-            raise HTTPException(404, "Agent not found")
-        if not agent.is_active:
-            raise HTTPException(400, f"{agent.business_name} is inactive, so cash cannot be paid to them.")
-    elif payload.agent_id is not None:
-        raise HTTPException(400, "Cash received is not paid to an agent.")
+    agent = _cash_agent(db, payload.cash_agent_id)
+    vendor = _receipt_vendor(db, payload, codes)
 
     by_id = {c.id: c for c in codes}
+    shares = dict(zip(payload.assignment_ids, split_equally(payload.amount, len(payload.assignment_ids))))
+    _check_within_ups_amount(db, payload.direction, shares, by_id)
+
+    amount = round(payload.amount, 2)
     entry = CashEntry(
         direction=payload.direction,
         entry_date=payload.entry_date,
-        amount=round(payload.amount, 2),
-        agent_id=agent.id if agent else None,
+        amount=amount,
+        cash_agent_id=agent.id,
+        commission_rate=agent.commission_rate,
+        commission_amount=round(amount * agent.commission_rate / 100, 2),
+        vendor_id=vendor.id if vendor else None,
         note=(payload.note or "").strip() or None,
         created_by_id=user.id,
-        lines=[
-            CashEntryLine(assignment_id=aid, assignment=by_id[aid], amount=share)
-            for aid, share in zip(payload.assignment_ids, split_equally(payload.amount, len(payload.assignment_ids)))
-        ],
+        lines=[CashEntryLine(assignment_id=aid, assignment=by_id[aid], amount=share) for aid, share in shares.items()],
     )
     db.add(entry)
     db.flush()
-    what = "Recorded cash received" if payload.direction == CASH_IN else f"Recorded cash paid to {agent.business_name}"
-    log_action(db, user, what, "CashEntry", entry.id, f"₹{entry.amount:,.2f} on {', '.join(by_id[a].code for a in payload.assignment_ids)}")
+    what = f"Recorded cash received from {vendor.business_name}" if vendor else "Recorded cash paid out"
+    codes_text = ", ".join(by_id[a].code for a in payload.assignment_ids)
+    log_action(db, user, what, "CashEntry", entry.id, f"₹{entry.amount:,.2f} through {agent.name} on {codes_text}")
     db.commit()
     return _out(_with_details(db).filter(CashEntry.id == entry.id).one())
 
