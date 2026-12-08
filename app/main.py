@@ -33,6 +33,7 @@ from app.routers import (
     assistant_plugins,
     cash,
     assistant_google,
+    handovers,
 )
 
 
@@ -89,6 +90,7 @@ for r in (
     cash,
     invoice_agents,
     assistant_google,
+    handovers,
 ):
     app.include_router(r.router, prefix=api)
 
