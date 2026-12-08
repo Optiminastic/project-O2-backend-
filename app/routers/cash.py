@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import get_current_user, require_roles
 from app.core.period import Period, month_period
-from app.core.rbac import NON_EXEC
+from app.core.rbac import HISTORY_ROLES, NON_EXEC
 from app.database import get_db
 from app.models import ClientInvoice, InvoiceStatus, Project, ProjectVendor, ProjectVendorService, User, UserRole, Vendor
 from app.models.cash import CASH_IN, CASH_OUT, CashAgent, CashEntry, CashEntryLine
@@ -22,8 +22,11 @@ from app.schemas.cash import (
     CashMonthOut,
     UpsCodeOut,
 )
+from app.schemas.invoice_agent import Reasoned
+from app.services import cash_rules
 from app.services.audit import log_action
 from app.services.cash_agents import cash_by_code
+from app.services.locks import assert_not_finalized, lock_projects, lock_rows, projects_of_codes
 from app.services.numbering import BUSINESS_TZ
 
 router = APIRouter(prefix="/cash", tags=["cash"])
@@ -41,7 +44,7 @@ def split_equally(amount: float, count: int) -> list[float]:
     return [(base + (1 if i < extra else 0)) / 100 for i in range(count)]
 
 
-def _out(entry: CashEntry) -> CashEntryOut:
+def _out(entry: CashEntry, replaced_by_id: int | None = None) -> CashEntryOut:
     agent_name = entry.cash_agent.name if entry.cash_agent else (entry.agent.business_name if entry.agent else None)
     return CashEntryOut(
         id=entry.id,
@@ -57,7 +60,21 @@ def _out(entry: CashEntry) -> CashEntryOut:
         note=entry.note,
         lines=[CashLineOut(assignment_id=l.assignment_id, code=l.assignment.code, amount=l.amount) for l in entry.lines],
         created_at=entry.created_at,
+        gross_amount=float(entry.gross_amount) if entry.gross_amount is not None else None,
+        voided_at=entry.voided_at,
+        voided_by_name=entry.voided_by.name if entry.voided_by else None,
+        void_reason=entry.void_reason,
+        replaces_entry_id=entry.replaces_entry_id,
+        replaced_by_entry_id=replaced_by_id,
     )
+
+
+def _outs(db: Session, entries: list[CashEntry]) -> list[CashEntryOut]:
+    ids = [e.id for e in entries]
+    replaced_by = dict(
+        db.query(CashEntry.replaces_entry_id, CashEntry.id).filter(CashEntry.replaces_entry_id.in_(ids)).all()
+    ) if ids else {}
+    return [_out(e, replaced_by.get(e.id)) for e in entries]
 
 
 def _with_details(db: Session):
@@ -65,6 +82,7 @@ def _with_details(db: Session):
         joinedload(CashEntry.cash_agent),
         joinedload(CashEntry.vendor),
         joinedload(CashEntry.agent),
+        joinedload(CashEntry.voided_by),
         joinedload(CashEntry.lines).joinedload(CashEntryLine.assignment),
     )
 
@@ -163,15 +181,16 @@ def update_cash_agent(
 def list_entries(
     direction: str | None = Query(None, pattern="^(IN|OUT)$"),
     period: Period | None = Depends(month_period),
+    voided: bool = Query(False),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
-    q = _with_details(db)
+    q = _with_details(db).filter(CashEntry.voided_at.is_not(None) if voided else CashEntry.voided_at.is_(None))
     if direction:
         q = q.filter(CashEntry.direction == direction)
     if period:
         q = q.filter(period.dates(CashEntry.entry_date))
-    return [_out(e) for e in q.order_by(CashEntry.entry_date.desc(), CashEntry.id.desc()).all()]
+    return _outs(db, q.order_by(CashEntry.entry_date.desc(), CashEntry.id.desc()).all())
 
 
 def _cash_agent(db: Session, agent_id: int) -> CashAgent:
@@ -222,6 +241,11 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
     today = datetime.now(BUSINESS_TZ).date()
     if payload.entry_date > today:
         raise HTTPException(400, "The date cannot be in the future.")
+    project_ids = projects_of_codes(db, payload.assignment_ids)
+    if len(project_ids) == 0:
+        raise HTTPException(404, "UPS code not found")
+    lock_projects(db, project_ids)
+    lock_rows(db, ProjectVendorService, payload.assignment_ids)
     codes = (
         db.query(ProjectVendorService)
         .options(joinedload(ProjectVendorService.project_vendor))
@@ -230,6 +254,8 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
     )
     if len(codes) != len(payload.assignment_ids):
         raise HTTPException(404, "UPS code not found")
+    assert_not_finalized(db, project_ids)
+    replaced = cash_rules.check_replacement(db, payload.replaces_entry_id, payload.direction)
     agent = _cash_agent(db, payload.cash_agent_id)
     vendor = _receipt_vendor(db, payload, codes)
 
@@ -248,25 +274,30 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
         vendor_id=vendor.id if vendor else None,
         note=(payload.note or "").strip() or None,
         created_by_id=user.id,
+        replaces_entry_id=replaced.id if replaced else None,
         lines=[CashEntryLine(assignment_id=aid, assignment=by_id[aid], amount=share) for aid, share in shares.items()],
     )
     db.add(entry)
     db.flush()
     what = f"Recorded cash received from {vendor.business_name}" if vendor else "Recorded cash paid out"
     codes_text = ", ".join(by_id[a].code for a in payload.assignment_ids)
-    log_action(db, user, what, "CashEntry", entry.id, f"₹{entry.amount:,.2f} through {agent.name} on {codes_text}")
+    log_action(db, user, what, "CashEntry", entry.id, f"₹{entry.amount:,.2f} through {agent.name} on {codes_text}"
+               + (f" replacing #{replaced.id}" if replaced else ""))
     db.commit()
-    return _out(_with_details(db).filter(CashEntry.id == entry.id).one())
+    return _outs(db, [_with_details(db).filter(CashEntry.id == entry.id).one()])[0]
 
 
-@router.delete("/{entry_id}", status_code=204)
-def delete_entry(entry_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles(*NON_EXEC))):
-    entry = db.get(CashEntry, entry_id)
-    if entry is None:
-        raise HTTPException(404, "Cash entry not found")
-    log_action(db, user, "Deleted cash entry", "CashEntry", entry.id, f"{entry.direction} ₹{entry.amount:,.2f} on {entry.entry_date}")
-    db.delete(entry)
+@router.delete("/{entry_id}", status_code=405)
+def delete_entry(entry_id: int, _: User = Depends(get_current_user)):
+    raise HTTPException(405, cash_rules.NO_DELETE)
+
+
+@router.post("/{entry_id}/void", response_model=CashEntryOut)
+def void_entry(entry_id: int, payload: Reasoned, db: Session = Depends(get_db),
+               user: User = Depends(require_roles(*HISTORY_ROLES))):
+    cash_rules.void_entry(db, entry_id, payload.reason, user)
     db.commit()
+    return _outs(db, [_with_details(db).filter(CashEntry.id == entry_id).one()])[0]
 
 
 def _months_back(today: date, count: int) -> list[str]:
@@ -304,7 +335,7 @@ def overview(
     cash: dict[tuple[str, str], float] = {
         (m, d): total or 0.0
         for m, d, total in db.query(cash_month, CashEntry.direction, func.sum(CashEntry.amount))
-        .filter(CashEntry.entry_date >= start)
+        .filter(CashEntry.entry_date >= start, CashEntry.voided_at.is_(None))
         .group_by(cash_month, CashEntry.direction)
         .all()
     }

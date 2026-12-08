@@ -22,6 +22,7 @@ def cash_by_code(db: Session, assignment_ids: list[int] | None = None) -> dict[t
     q = (
         db.query(CashEntryLine.assignment_id, CashEntry.direction, func.sum(CashEntryLine.amount))
         .join(CashEntry, CashEntryLine.entry_id == CashEntry.id)
+        .filter(CashEntry.voided_at.is_(None))
         .group_by(CashEntryLine.assignment_id, CashEntry.direction)
     )
     if assignment_ids is not None:

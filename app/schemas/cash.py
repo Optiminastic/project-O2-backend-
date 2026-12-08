@@ -17,6 +17,8 @@ class CashEntryCreate(BaseModel):
     # Cash receipt only: the vendor the cash came from. Every UPS code must be that vendor's.
     vendor_id: int | None = None
     note: str | None = Field(None, max_length=2000)
+    # The voided entry this one replaces.
+    replaces_entry_id: int | None = None
 
     @field_validator("assignment_ids")
     @classmethod
@@ -49,6 +51,12 @@ class CashEntryOut(BaseModel):
     note: str | None
     lines: list[CashLineOut]
     created_at: datetime
+    gross_amount: float | None = None
+    voided_at: datetime | None = None
+    voided_by_name: str | None = None
+    void_reason: str | None = None
+    replaces_entry_id: int | None = None
+    replaced_by_entry_id: int | None = None
 
 
 class UpsCodeOut(BaseModel):

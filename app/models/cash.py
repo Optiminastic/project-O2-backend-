@@ -67,6 +67,7 @@ class CashEntry(Base, TimestampMixin):
     def is_voided(self) -> bool:
         return self.voided_at is not None
 
+    voided_by: Mapped["User | None"] = relationship(foreign_keys=[voided_by_id])  # noqa: F821
     cash_agent: Mapped[CashAgent | None] = relationship()
     vendor: Mapped["Vendor | None"] = relationship()  # noqa: F821
     agent: Mapped["Agent | None"] = relationship()  # noqa: F821
