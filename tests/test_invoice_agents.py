@@ -1,6 +1,8 @@
 from decimal import Decimal
 
 from app.models import ClientInvoice, InvoiceAgentEvent
+from app.models.settlement import SETTLEMENT_FINALIZED, ProjectSettlement
+from tests.conftest import auth_header
 from tests.settlement_fixtures import issued_invoice, referral_agent
 
 
@@ -39,8 +41,6 @@ def test_a_proforma_has_no_captured_rate(client, users, db, client_row):
 
 
 # --- Task 6: confirm the historical rate ---
-from tests.conftest import auth_header
-
 
 def _uncaptured_via_sql(db, invoice_id):
     """Simulate an invoice issued before capture existed. Its capture event stays (insert-only);
@@ -90,3 +90,18 @@ def test_reason_is_required(client, users, db, client_row):
     res = client.post(f"/api/invoices/{invoice_id}/agent-rate/confirm", json={"rate": 4, "reason": "   "},
                       headers=auth_header(users["manager"]))
     assert res.status_code == 422
+
+
+def test_confirming_on_a_finalized_project_is_refused(client, users, db, client_row):
+    agent = referral_agent(db)
+    invoice_id = issued_invoice(client, users, client_row, agent_id=agent.id, taxable=100)
+    _uncaptured_via_sql(db, invoice_id)
+    db.add(ProjectSettlement(project_id=db.get(ClientInvoice, invoice_id).project_id, status=SETTLEMENT_FINALIZED))
+    db.commit()
+    res = client.post(f"/api/invoices/{invoice_id}/agent-rate/confirm", json={"rate": 4, "reason": "Signed MOU says 4%"},
+                      headers=auth_header(users["manager"]))
+    assert res.status_code == 409
+    assert res.json()["detail"] == "This project's settlement is finalized."
+    db.expire_all()
+    assert db.get(ClientInvoice, invoice_id).agent_commission_rate is None
+    assert db.query(InvoiceAgentEvent).filter_by(invoice_id=invoice_id, kind="historical_rate_confirmed").count() == 0
