@@ -1,12 +1,14 @@
 """Cash: cash received from vendors and cash paid out, each through a cash agent against UPS codes, with a month-wise overview."""
 
 from datetime import date, datetime
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import Date, cast, func
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import get_current_user, require_roles
+from app.core.money import HUNDRED, dec, rate
 from app.core.period import Period, month_period
 from app.core.rbac import HISTORY_ROLES, NON_EXEC
 from app.database import get_db
@@ -20,6 +22,7 @@ from app.schemas.cash import (
     CashEntryOut,
     CashLineOut,
     CashMonthOut,
+    ReceiptCorrection,
     UpsCodeOut,
 )
 from app.schemas.invoice_agent import Reasoned
@@ -108,6 +111,7 @@ def ups_codes(
         q = q.filter(ProjectVendor.vendor_id == vendor_id)
     rows = q.order_by(Project.id.desc(), ProjectVendorService.code).all()
     carried = cash_by_code(db, [r.id for r in rows])
+    needing = cash_rules.codes_needing_reconciliation(db, [r.id for r in rows])
     return [
         UpsCodeOut(
             id=r.id,
@@ -121,6 +125,9 @@ def ups_codes(
             agreed_cost=r.agreed_cost or 0.0,
             cash_received=round(carried.get((r.id, CASH_IN), 0.0), 2),
             cash_paid=round(carried.get((r.id, CASH_OUT), 0.0), 2),
+            needs_reconciliation=r.id in needing,
+            paid_to_vendor=(float(cash_rules.paid_to_vendor_on_code(db, r.id))
+                            if r.project_vendor.vendor and r.project_vendor.vendor.in_cash_settlement else None),
         )
         for r in rows
     ]
@@ -261,16 +268,27 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
 
     by_id = {c.id: c for c in codes}
     shares = dict(zip(payload.assignment_ids, split_equally(payload.amount, len(payload.assignment_ids))))
-    _check_within_ups_amount(db, payload.direction, shares, by_id)
-
     amount = round(payload.amount, 2)
+    gross: Decimal | None = None
+    if vendor is not None and vendor.in_cash_settlement:
+        agent_rate = rate(agent.commission_rate)
+        if agent_rate >= HUNDRED:
+            raise HTTPException(400, f"{agent.name} has a {agent_rate}% rate, so a gross amount cannot be worked out.")
+        received = dec(amount)
+        gross = cash_rules.gross_from_received(received, agent_rate)
+        cash_rules.check_receipt_caps(db, {a: dec(x) for a, x in shares.items()}, gross, received, by_id)
+        commission_amount = round(float(gross - received), 2)
+    else:
+        _check_within_ups_amount(db, payload.direction, shares, by_id)
+        commission_amount = round(amount * agent.commission_rate / 100, 2)
     entry = CashEntry(
         direction=payload.direction,
         entry_date=payload.entry_date,
         amount=amount,
         cash_agent_id=agent.id,
         commission_rate=agent.commission_rate,
-        commission_amount=round(amount * agent.commission_rate / 100, 2),
+        commission_amount=commission_amount,
+        gross_amount=gross,
         vendor_id=vendor.id if vendor else None,
         note=(payload.note or "").strip() or None,
         created_by_id=user.id,
@@ -282,6 +300,7 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
     what = f"Recorded cash received from {vendor.business_name}" if vendor else "Recorded cash paid out"
     codes_text = ", ".join(by_id[a].code for a in payload.assignment_ids)
     log_action(db, user, what, "CashEntry", entry.id, f"₹{entry.amount:,.2f} through {agent.name} on {codes_text}"
+               + (f" (gross ₹{gross:,.2f})" if gross is not None else "")
                + (f" replacing #{replaced.id}" if replaced else ""))
     db.commit()
     return _outs(db, [_with_details(db).filter(CashEntry.id == entry.id).one()])[0]
@@ -296,6 +315,14 @@ def delete_entry(entry_id: int, _: User = Depends(get_current_user)):
 def void_entry(entry_id: int, payload: Reasoned, db: Session = Depends(get_db),
                user: User = Depends(require_roles(*HISTORY_ROLES))):
     cash_rules.void_entry(db, entry_id, payload.reason, user)
+    db.commit()
+    return _outs(db, [_with_details(db).filter(CashEntry.id == entry_id).one()])[0]
+
+
+@router.post("/{entry_id}/correct", response_model=CashEntryOut)
+def correct_entry(entry_id: int, payload: ReceiptCorrection, db: Session = Depends(get_db),
+                  user: User = Depends(require_roles(*HISTORY_ROLES))):
+    cash_rules.correct_older_receipt(db, entry_id, payload.gross_amount, payload.commission_amount, payload.reason, user)
     db.commit()
     return _outs(db, [_with_details(db).filter(CashEntry.id == entry_id).one()])[0]
 

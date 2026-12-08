@@ -1,9 +1,11 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.fields import Name, Percent, Phone
+from app.schemas.invoice_agent import Reasoned
 
 
 class CashEntryCreate(BaseModel):
@@ -72,6 +74,9 @@ class UpsCodeOut(BaseModel):
     agreed_cost: float
     cash_received: float
     cash_paid: float
+    needs_reconciliation: bool = False
+    # What the vendor was paid on this code (released payouts); only for vendors in the cash settlement flow.
+    paid_to_vendor: float | None = None
 
 
 class CashAgentCreate(BaseModel):
@@ -108,3 +113,8 @@ class CashMonthOut(BaseModel):
     invoice_count: int
     cash_received: float
     cash_paid: float
+
+
+class ReceiptCorrection(Reasoned):
+    gross_amount: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
+    commission_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=6)

@@ -5,14 +5,27 @@ commits once at the end of the request.
 """
 
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.money import dec
-from app.models import AgentCashHandover, CashEntry, CashEntryLine, ProjectVendor, ProjectVendorService, User
+from app.core.money import HUNDRED, dec
+from app.models import (
+    AgentCashHandover,
+    ApprovalStatus,
+    CashEntry,
+    CashEntryLine,
+    CashReceiptCorrection,
+    PaymentApproval,
+    PayoutAllocation,
+    ProjectVendor,
+    ProjectVendorService,
+    User,
+    Vendor,
+    VendorInvoiceLine,
+)
 from app.models.cash import CASH_IN
 from app.services.audit import log_action
 from app.services.locks import assert_not_finalized, lock_projects, lock_rows, projects_of_entry
@@ -22,6 +35,13 @@ ONLY_VOIDED = "Only a voided entry can be replaced."
 ALREADY_REPLACED = "That entry has already been replaced."
 SAME_DIRECTION = "A replacement must be the same kind of entry as the one it replaces."
 NO_DELETE = "Cash entries cannot be deleted. Void it with a reason."
+NOT_OLDER = "Only an older receipt without a gross amount can be corrected. Void and replace it instead."
+
+_SIX = Decimal("0.000001")
+# A payout counts as paid only once it is released; Payment Ready is still only approved.
+PAID_STATUSES = (ApprovalStatus.PAYMENT_RELEASED, ApprovalStatus.PAYMENT_VERIFIED)
+GROSS_TOLERANCE = Decimal("0.000001")
+CAP_TOLERANCE = Decimal("0.005")
 
 
 def _active():
@@ -90,4 +110,97 @@ def void_entry(db: Session, entry_id: int, reason: str, user: User) -> CashEntry
     entry.void_reason = reason
     noun = "cash receipt" if entry.direction == CASH_IN else "cash payout"
     log_action(db, user, f"Voided {noun}", "CashEntry", entry.id, f"#{entry.id} ₹{entry.amount:,.2f}: {reason}")
+    return entry
+
+
+def gross_from_received(received: Decimal, cash_agent_rate: Decimal) -> Decimal:
+    """What the vendor handed over, given what arrived after the agent kept its rate of the gross."""
+    return (received * HUNDRED / (HUNDRED - cash_agent_rate)).quantize(_SIX, rounding=ROUND_HALF_UP)
+
+
+def paid_to_vendor_on_code(db: Session, assignment_id: int) -> Decimal:
+    """Payout allocations on the code's bill lines whose payout is released. Never joins approval actions."""
+    amounts = (
+        db.query(PayoutAllocation.amount)
+        .join(VendorInvoiceLine, PayoutAllocation.line_id == VendorInvoiceLine.id)
+        .join(PaymentApproval, PayoutAllocation.approval_id == PaymentApproval.id)
+        .filter(VendorInvoiceLine.assignment_id == assignment_id, PaymentApproval.status.in_(PAID_STATUSES))
+        .all()
+    )
+    return sum((dec(a) for (a,) in amounts), Decimal(0))
+
+
+def gross_received_on_code(db: Session, assignment_id: int) -> Decimal:
+    """Gross already handed back on the code: each live receipt's gross shared by line amount."""
+    rows = (
+        db.query(CashEntryLine.amount, CashEntry.amount, CashEntry.gross_amount)
+        .join(CashEntry, CashEntryLine.entry_id == CashEntry.id)
+        .filter(CashEntryLine.assignment_id == assignment_id, CashEntry.direction == CASH_IN, _active())
+        .all()
+    )
+    total = Decimal(0)
+    for line_amount, entry_amount, gross in rows:
+        if gross is None or not entry_amount:
+            continue
+        total += Decimal(gross) * dec(line_amount) / dec(entry_amount)
+    return total
+
+
+def codes_needing_reconciliation(db: Session, assignment_ids: list[int]) -> set[int]:
+    """Codes of vendors in the flow that carry a live receipt recorded before gross existed."""
+    if not assignment_ids:
+        return set()
+    rows = (
+        db.query(CashEntryLine.assignment_id)
+        .join(CashEntry, CashEntryLine.entry_id == CashEntry.id)
+        .join(Vendor, CashEntry.vendor_id == Vendor.id)
+        .filter(CashEntryLine.assignment_id.in_(assignment_ids), CashEntry.direction == CASH_IN, _active(),
+                CashEntry.gross_amount.is_(None), Vendor.bill_share_rate.is_not(None))
+        .distinct()
+        .all()
+    )
+    return {r[0] for r in rows}
+
+
+def check_receipt_caps(db: Session, shares: dict[int, Decimal], gross: Decimal, amount: Decimal,
+                       by_id: dict[int, ProjectVendorService]) -> None:
+    """Vendors in the flow only. Call with the projects and UPS code rows already locked."""
+    blocked = codes_needing_reconciliation(db, list(shares))
+    if blocked:
+        names = ", ".join(sorted(by_id[a].code for a in blocked))
+        raise HTTPException(400, f"{names} has older cash receipts without a gross amount. "
+                                 "Finance must correct them first.")
+    for assignment_id, share in shares.items():
+        gross_share = gross * share / amount
+        paid = paid_to_vendor_on_code(db, assignment_id)
+        before = gross_received_on_code(db, assignment_id)
+        if before + gross_share > paid + CAP_TOLERANCE:
+            left = max(paid - before, Decimal(0))
+            raise HTTPException(400, f"{by_id[assignment_id].code}: the vendor was paid ₹{paid:,.2f}; ₹{before:,.2f} "
+                                     f"has come back already and this adds ₹{gross_share:,.2f} (₹{left:,.2f} left).")
+
+
+def correct_older_receipt(db: Session, entry_id: int, gross: Decimal, fee: Decimal, reason: str, user: User) -> CashEntry:
+    entry = db.get(CashEntry, entry_id)
+    if entry is None:
+        raise HTTPException(404, "Cash entry not found")
+    project_ids = projects_of_entry(db, entry)
+    lock_projects(db, project_ids)
+    (entry,) = lock_rows(db, CashEntry, [entry_id])
+    assert_not_finalized(db, project_ids)
+    if entry.is_voided:
+        raise HTTPException(400, ALREADY_VOIDED)
+    if entry.direction != CASH_IN or entry.gross_amount is not None:
+        raise HTTPException(400, NOT_OLDER)
+    received = dec(entry.amount)
+    if abs(gross - (received + fee)) > GROSS_TOLERANCE:
+        raise HTTPException(400, f"Gross must equal the cash received (₹{received:,.2f}) plus the fee.")
+    old_fee = dec(entry.commission_amount)
+    db.add(CashReceiptCorrection(cash_entry_id=entry.id, old_gross_amount=None, new_gross_amount=gross,
+                                 old_commission_amount=old_fee, new_commission_amount=fee, reason=reason,
+                                 corrected_by_id=user.id))
+    entry.gross_amount = gross
+    entry.commission_amount = float(fee)
+    log_action(db, user, "Corrected older cash receipt", "CashEntry", entry.id,
+               f"#{entry.id} gross none -> {gross}, fee {old_fee} -> {fee}: {reason}")
     return entry

@@ -5,7 +5,17 @@ import time
 from decimal import Decimal
 
 from app.database import SessionLocal
-from app.models import Agent, CashAgent, Vendor
+from app.models import (
+    Agent,
+    ApprovalStatus,
+    CashAgent,
+    PaymentApproval,
+    PayoutAllocation,
+    Vendor,
+    VendorInvoice,
+    VendorInvoiceLine,
+)
+from app.services.numbering import business_date
 from tests.conftest import assignment_for, auth_header, project_id_for
 
 
@@ -40,6 +50,29 @@ def cash_agent(db, rate=0.2, name="Cash Carrier"):
 
 def code_for(vendor, client_row, agreed_cost=99):
     return assignment_for(vendor.id, client_row.id, agreed_cost=agreed_cost)
+
+
+def release_payout(db, vendor, code, amount, status=ApprovalStatus.PAYMENT_RELEASED, lines=None):
+    """A payout to the vendor on one UPS code; returns the approval id.
+
+    ``lines`` splits the amount over several bill lines of the code, one allocation each.
+    """
+    parts = lines if lines is not None else [amount]
+    invoice = VendorInvoice(vendor_id=vendor.id, invoice_number=f"B-{vendor.id}-{code}-{status.name}",
+                            invoice_date=business_date(), invoice_amount=sum(parts))
+    db.add(invoice)
+    db.flush()
+    approval = PaymentApproval(payee_name=vendor.business_name, amount=amount, vendor_id=vendor.id,
+                               vendor_invoice_id=invoice.id, status=status)
+    db.add(approval)
+    db.flush()
+    for part in parts:
+        line = VendorInvoiceLine(vendor_invoice_id=invoice.id, assignment_id=code, amount=part)
+        db.add(line)
+        db.flush()
+        db.add(PayoutAllocation(approval_id=approval.id, vendor_invoice_id=invoice.id, line_id=line.id, amount=part))
+    db.commit()
+    return approval.id
 
 
 def run_while_locked(lock_fn, request_fn, then_fn, wait=0.5):
