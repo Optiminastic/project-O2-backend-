@@ -1,6 +1,7 @@
 from datetime import date, datetime
+from decimal import Decimal
 
-from sqlalchemy import Column, String, Table, Text, Float, Boolean, Date, DateTime, ForeignKey, Enum as SAEnum
+from sqlalchemy import Column, String, Table, Text, Float, Boolean, Date, DateTime, ForeignKey, Numeric, Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -63,6 +64,15 @@ class Vendor(Base, TimestampMixin):
     # Optiminastic's commission, a percentage of the bill before GST, kept back from the vendor's payout.
     # Prefilled on each bill, where it can be changed.
     commission_rate: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    # Cash settlement flow. Set (both together) only for vendors in the flow: the percent of the
+    # client receipt the vendor is paid, and the percent of that the vendor keeps before
+    # returning cash. When set, commission_rate (Optiminastic's cut) must be 0.
+    bill_share_rate: Mapped[Decimal | None] = mapped_column(Numeric(8, 4), nullable=True)
+    cash_return_fee_rate: Mapped[Decimal | None] = mapped_column(Numeric(8, 4), nullable=True)
+
+    @property
+    def in_cash_settlement(self) -> bool:
+        return self.bill_share_rate is not None
 
     bank_accounts: Mapped[list["VendorBankAccount"]] = relationship(
         back_populates="vendor", cascade="all, delete-orphan", order_by="VendorBankAccount.id"

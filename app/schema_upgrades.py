@@ -551,6 +551,105 @@ PROJECT_MOU = ("ALTER TABLE projects ADD COLUMN IF NOT EXISTS mou_sent_at TIMEST
 ASSISTANT = ("CREATE INDEX IF NOT EXISTS ix_assistant_actions_status ON assistant_actions (status)",)
 
 
+# Cash settlement flow (docs/superpowers/specs/2026-12-08-cash-settlement-design.md).
+INSERT_ONLY_FUNCTION = """
+    CREATE OR REPLACE FUNCTION o2_insert_only() RETURNS trigger AS $$
+    BEGIN
+        IF TG_OP = 'DELETE' AND current_setting('o2.allow_wipe', true) = 'on' THEN
+            RETURN OLD;
+        END IF;
+        RAISE EXCEPTION '% rows are insert-only', TG_TABLE_NAME;
+    END
+    $$ LANGUAGE plpgsql
+"""
+# Task 5B appends its insert-only tables here; triggers are attached to every entry.
+INSERT_ONLY_TABLES = ("settlement_snapshots", "settlement_events", "cash_receipt_corrections", "invoice_agent_events")
+
+
+def insert_only_trigger(table: str) -> tuple[str, str]:
+    return (
+        f"DROP TRIGGER IF EXISTS {table}_insert_only ON {table}",
+        f"CREATE TRIGGER {table}_insert_only BEFORE UPDATE OR DELETE ON {table} "
+        "FOR EACH ROW EXECUTE FUNCTION o2_insert_only()",
+    )
+
+
+SETTLEMENT = (
+    "ALTER TABLE vendors ADD COLUMN IF NOT EXISTS bill_share_rate NUMERIC(8,4)",
+    "ALTER TABLE vendors ADD COLUMN IF NOT EXISTS cash_return_fee_rate NUMERIC(8,4)",
+    """ALTER TABLE cash_entries
+        ADD COLUMN IF NOT EXISTS gross_amount NUMERIC(18,6),
+        ADD COLUMN IF NOT EXISTS voided_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS voided_by_id INTEGER REFERENCES users(id),
+        ADD COLUMN IF NOT EXISTS void_reason TEXT,
+        ADD COLUMN IF NOT EXISTS replaces_entry_id INTEGER UNIQUE REFERENCES cash_entries(id)""",
+    """ALTER TABLE client_invoices
+        ADD COLUMN IF NOT EXISTS agent_commission_rate NUMERIC(8,4),
+        ADD COLUMN IF NOT EXISTS agent_commission_amount NUMERIC(18,6)""",
+    """CREATE TABLE IF NOT EXISTS agent_cash_handovers (
+        id SERIAL PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        agent_id INTEGER NOT NULL REFERENCES agents(id),
+        amount NUMERIC(18,6) NOT NULL CHECK (amount > 0),
+        handover_date DATE NOT NULL,
+        received_by VARCHAR(160) NOT NULL,
+        created_by_id INTEGER REFERENCES users(id),
+        slip_path VARCHAR(500), slip_name VARCHAR(200),
+        slip_uploaded_by_id INTEGER REFERENCES users(id), slip_uploaded_at TIMESTAMPTZ,
+        slip_verified_by_id INTEGER REFERENCES users(id), slip_verified_at TIMESTAMPTZ,
+        voided_at TIMESTAMPTZ, voided_by_id INTEGER REFERENCES users(id), void_reason TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
+    "CREATE INDEX IF NOT EXISTS ix_agent_cash_handovers_project_id ON agent_cash_handovers (project_id)",
+    "CREATE INDEX IF NOT EXISTS ix_agent_cash_handovers_agent_id ON agent_cash_handovers (agent_id)",
+    """CREATE TABLE IF NOT EXISTS settlement_snapshots (
+        id SERIAL PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        version INTEGER NOT NULL,
+        snapshot JSONB NOT NULL,
+        content_hash VARCHAR(64) NOT NULL,
+        finalized_by_id INTEGER NOT NULL REFERENCES users(id),
+        finalized_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT uq_settlement_snapshots_project_version UNIQUE (project_id, version))""",
+    """CREATE TABLE IF NOT EXISTS project_settlements (
+        id SERIAL PRIMARY KEY,
+        project_id INTEGER NOT NULL UNIQUE REFERENCES projects(id),
+        status VARCHAR(20) NOT NULL DEFAULT 'Draft',
+        current_snapshot_id INTEGER REFERENCES settlement_snapshots(id),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
+    """CREATE TABLE IF NOT EXISTS settlement_events (
+        id SERIAL PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        from_status VARCHAR(20) NOT NULL, to_status VARCHAR(20) NOT NULL,
+        snapshot_id INTEGER REFERENCES settlement_snapshots(id),
+        reason TEXT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
+    "CREATE INDEX IF NOT EXISTS ix_settlement_events_project_id ON settlement_events (project_id)",
+    """CREATE TABLE IF NOT EXISTS cash_receipt_corrections (
+        id SERIAL PRIMARY KEY,
+        cash_entry_id INTEGER NOT NULL REFERENCES cash_entries(id),
+        old_gross_amount NUMERIC(18,6), new_gross_amount NUMERIC(18,6) NOT NULL,
+        old_commission_amount NUMERIC(18,6), new_commission_amount NUMERIC(18,6) NOT NULL,
+        reason TEXT NOT NULL,
+        corrected_by_id INTEGER NOT NULL REFERENCES users(id),
+        corrected_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
+    "CREATE INDEX IF NOT EXISTS ix_cash_receipt_corrections_entry ON cash_receipt_corrections (cash_entry_id)",
+    """CREATE TABLE IF NOT EXISTS invoice_agent_events (
+        id SERIAL PRIMARY KEY,
+        invoice_id INTEGER NOT NULL REFERENCES client_invoices(id),
+        kind VARCHAR(40) NOT NULL,
+        old_agent_id INTEGER REFERENCES agents(id), new_agent_id INTEGER REFERENCES agents(id),
+        old_rate NUMERIC(8,4), new_rate NUMERIC(8,4),
+        old_amount NUMERIC(18,6), new_amount NUMERIC(18,6),
+        reason TEXT,
+        user_id INTEGER REFERENCES users(id),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
+    "CREATE INDEX IF NOT EXISTS ix_invoice_agent_events_invoice ON invoice_agent_events (invoice_id)",
+    INSERT_ONLY_FUNCTION,
+    *(stmt for table in INSERT_ONLY_TABLES for stmt in insert_only_trigger(table)),
+)
+
+
 def apply(engine: Engine) -> None:
     if engine.dialect.name != "postgresql":
         return
@@ -560,7 +659,7 @@ def apply(engine: Engine) -> None:
         + PROJECT_INVOICING + FORMS_PER_SHEET + COMPANY_BANKS + DATA_UPGRADES + COORDINATOR_ROLE + MULTI_INVOICE_RECEIPTS
         + VENDOR_GROUP_AND_TDS + E_INVOICE + VENDOR_MSME + PROJECT_VENDOR_SERVICES + VENDOR_PAYOUTS
         + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH + CLIENT_DOCUMENTS + CLIENT_PROPOSAL_DROPPED + CASH_AGENTS + TDS_CHECKS
-        + PROJECT_MOU,
+        + PROJECT_MOU + SETTLEMENT,
     )
     _ensure_house_agent(engine)
     _ensure_group_co_cash_agent(engine)

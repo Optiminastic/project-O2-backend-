@@ -1,7 +1,8 @@
 from datetime import date, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 
-from sqlalchemy import String, Text, Float, Boolean, Date, DateTime, ForeignKey, Integer, Enum as SAEnum
+from sqlalchemy import String, Text, Float, Boolean, Date, DateTime, ForeignKey, Integer, Numeric, Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -33,6 +34,10 @@ class ClientInvoice(Base, TimestampMixin):
     # Agent credited with commission on this invoice. Mandatory; defaults to the
     # client's agent, and the in-house "Opti" earns nothing.
     agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
+    # The agent's commission, captured when the tax invoice is issued so a later change to the
+    # agent's rate never rewrites it. Null on invoices issued before capture ("Rate not captured").
+    agent_commission_rate: Mapped[Decimal | None] = mapped_column(Numeric(8, 4), nullable=True)
+    agent_commission_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
 
     # Tax invoice date (the GST time of supply). Set at issue.
     invoice_date: Mapped[date | None] = mapped_column(Date, nullable=True)

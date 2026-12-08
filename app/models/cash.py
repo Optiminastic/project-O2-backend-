@@ -1,6 +1,7 @@
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, Float, ForeignKey, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -53,6 +54,18 @@ class CashEntry(Base, TimestampMixin):
     agent_id: Mapped[int | None] = mapped_column(ForeignKey("agents.id"), nullable=True, index=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    # Cash receipts from a vendor in the cash settlement flow: what the vendor handed the cash
+    # agent (received + fee). Null on older receipts and on cash paid out.
+    gross_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    # Entries are never deleted: a wrong one is voided with a reason, then replaced.
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    voided_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    void_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    replaces_entry_id: Mapped[int | None] = mapped_column(ForeignKey("cash_entries.id"), nullable=True, unique=True)
+
+    @property
+    def is_voided(self) -> bool:
+        return self.voided_at is not None
 
     cash_agent: Mapped[CashAgent | None] = relationship()
     vendor: Mapped["Vendor | None"] = relationship()  # noqa: F821

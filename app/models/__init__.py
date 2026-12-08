@@ -29,6 +29,20 @@ from app.models.verification import BankStatement, BankTransaction
 from app.models.audit import AuditLog
 from app.models.cash import CashAgent, CashEntry, CashEntryLine
 from app.models.tax import ClientTdsCertificate
+from app.models.settlement import (
+    AGENT_EVENT_CAPTURED,
+    AGENT_EVENT_CEO_CHANGE,
+    AGENT_EVENT_HISTORICAL,
+    SETTLEMENT_DRAFT,
+    SETTLEMENT_FINALIZED,
+    SETTLEMENT_RECONCILED,
+    AgentCashHandover,
+    CashReceiptCorrection,
+    InvoiceAgentEvent,
+    ProjectSettlement,
+    SettlementEvent,
+    SettlementSnapshot,
+)
 from app.models.assistant import (
     ACTION_CANCELLED,
     ACTION_DONE,
@@ -46,6 +60,18 @@ from app.models.assistant import (
 )
 
 __all__ = [
+    "AGENT_EVENT_CAPTURED",
+    "AGENT_EVENT_CEO_CHANGE",
+    "AGENT_EVENT_HISTORICAL",
+    "SETTLEMENT_DRAFT",
+    "SETTLEMENT_FINALIZED",
+    "SETTLEMENT_RECONCILED",
+    "AgentCashHandover",
+    "CashReceiptCorrection",
+    "InvoiceAgentEvent",
+    "ProjectSettlement",
+    "SettlementEvent",
+    "SettlementSnapshot",
     "CashAgent",
     "ClientTdsCertificate",
     "CashEntry",

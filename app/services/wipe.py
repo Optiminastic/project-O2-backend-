@@ -43,6 +43,12 @@ CONFIRM_PHRASE = "ERASE PROJECT O2"
 # agent_id), so this order is load-bearing: get it wrong and Postgres raises a
 # foreign-key violation mid-transaction.
 DELETE_ORDER: tuple[str, ...] = (
+    "settlement_events",
+    "project_settlements",
+    "settlement_snapshots",
+    "cash_receipt_corrections",
+    "invoice_agent_events",
+    "agent_cash_handovers",
     "cash_entry_lines",
     "cash_entries",
     "cash_agents",
@@ -207,6 +213,9 @@ def erase_all(
     manifest = backup_svc.create_backup(actor_email=user.email, reason=reason)
 
     deleted: dict[str, int] = {}
+    # Insert-only history tables (settlement snapshots and events, receipt corrections,
+    # invoice agent events) refuse DELETE unless this flag is on for the transaction.
+    db.execute(text("SET LOCAL o2.allow_wipe = 'on'"))
     for table in DELETE_ORDER:
         # DELETE rather than TRUNCATE ... RESTART IDENTITY: resetting the
         # sequences would make new invoice ids collide with ids already printed
