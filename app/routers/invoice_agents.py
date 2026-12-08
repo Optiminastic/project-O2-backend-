@@ -1,0 +1,39 @@
+"""An issued invoice's agent commission: confirm a historical rate, history."""
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.core.deps import get_current_user, require_roles
+from app.core.rbac import HISTORY_ROLES
+from app.database import get_db
+from app.models import Agent, InvoiceAgentEvent, User
+from app.schemas.invoice_agent import AgentEventOut, RateConfirm
+from app.services import invoice_agents
+
+router = APIRouter(prefix="/invoices", tags=["invoice-agents"])
+
+
+def _event_out(db: Session, e: InvoiceAgentEvent) -> AgentEventOut:
+    def name(agent_id):
+        agent = db.get(Agent, agent_id) if agent_id else None
+        return agent.business_name if agent else None
+
+    user = db.get(User, e.user_id) if e.user_id else None
+    return AgentEventOut(id=e.id, kind=e.kind, old_agent_id=e.old_agent_id, old_agent_name=name(e.old_agent_id),
+                         new_agent_id=e.new_agent_id, new_agent_name=name(e.new_agent_id), old_rate=e.old_rate,
+                         new_rate=e.new_rate, old_amount=e.old_amount, new_amount=e.new_amount, reason=e.reason,
+                         user_name=user.name if user else None, created_at=e.created_at)
+
+
+@router.get("/{invoice_id}/agent-events", response_model=list[AgentEventOut])
+def agent_events(invoice_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    rows = db.query(InvoiceAgentEvent).filter_by(invoice_id=invoice_id).order_by(InvoiceAgentEvent.id).all()
+    return [_event_out(db, e) for e in rows]
+
+
+@router.post("/{invoice_id}/agent-rate/confirm", response_model=list[AgentEventOut])
+def confirm_rate(invoice_id: int, payload: RateConfirm, db: Session = Depends(get_db),
+                 user: User = Depends(require_roles(*HISTORY_ROLES))):
+    invoice_agents.confirm_historical_rate(db, invoice_id, payload.rate, payload.reason, user)
+    db.commit()
+    return agent_events(invoice_id, db, user)

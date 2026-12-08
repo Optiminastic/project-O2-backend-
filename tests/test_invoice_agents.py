@@ -36,3 +36,57 @@ def test_a_proforma_has_no_captured_rate(client, users, db, client_row):
     from tests.settlement_fixtures import proforma
     invoice_id = proforma(client, users, client_row, taxable=100)
     assert db.get(ClientInvoice, invoice_id).agent_commission_rate is None
+
+
+# --- Task 6: confirm the historical rate ---
+from tests.conftest import auth_header
+
+
+def _uncaptured_via_sql(db, invoice_id):
+    """Simulate an invoice issued before capture existed. Its capture event stays (insert-only);
+    the confirmation rule looks only at the invoice's captured rate."""
+    inv = db.get(ClientInvoice, invoice_id)
+    inv.agent_commission_rate = None
+    inv.agent_commission_amount = None
+    db.commit()
+
+
+def test_confirming_a_historical_rate(client, users, db, client_row):
+    agent = referral_agent(db, rate=7.0)
+    invoice_id = issued_invoice(client, users, client_row, agent_id=agent.id, taxable=100)
+    _uncaptured_via_sql(db, invoice_id)
+    res = client.post(f"/api/invoices/{invoice_id}/agent-rate/confirm", json={"rate": 4, "reason": "Signed MOU says 4%"},
+                      headers=auth_header(users["manager"]))
+    assert res.status_code == 200, res.text
+    db.expire_all()
+    inv = db.get(ClientInvoice, invoice_id)
+    assert (inv.agent_commission_rate, inv.agent_commission_amount) == (Decimal("4.0000"), Decimal("4.000000"))
+    event = db.query(InvoiceAgentEvent).filter_by(invoice_id=invoice_id, kind="historical_rate_confirmed").one()
+    assert (event.old_rate, event.old_amount, event.new_rate, event.reason) == (None, None, Decimal("4.0000"), "Signed MOU says 4%")
+
+
+def test_confirming_twice_is_refused(client, users, db, client_row):
+    agent = referral_agent(db, rate=4.0)
+    invoice_id = issued_invoice(client, users, client_row, agent_id=agent.id, taxable=100)
+    res = client.post(f"/api/invoices/{invoice_id}/agent-rate/confirm", json={"rate": 4, "reason": "x"},
+                      headers=auth_header(users["manager"]))
+    assert res.status_code == 400
+    assert res.json()["detail"] == "This invoice's agent rate is already captured. Use Change agent to correct it."
+
+
+def test_finance_executive_cannot_confirm(client, users, db, client_row):
+    agent = referral_agent(db)
+    invoice_id = issued_invoice(client, users, client_row, agent_id=agent.id, taxable=100)
+    _uncaptured_via_sql(db, invoice_id)
+    res = client.post(f"/api/invoices/{invoice_id}/agent-rate/confirm", json={"rate": 4, "reason": "x"},
+                      headers=auth_header(users["exec"]))
+    assert res.status_code == 403
+
+
+def test_reason_is_required(client, users, db, client_row):
+    agent = referral_agent(db)
+    invoice_id = issued_invoice(client, users, client_row, agent_id=agent.id, taxable=100)
+    _uncaptured_via_sql(db, invoice_id)
+    res = client.post(f"/api/invoices/{invoice_id}/agent-rate/confirm", json={"rate": 4, "reason": "   "},
+                      headers=auth_header(users["manager"]))
+    assert res.status_code == 422

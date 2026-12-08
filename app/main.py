@@ -15,6 +15,7 @@ from app.routers import (
     agents,
     clients,
     invoices,
+    invoice_agents,
     vendors,
     taxation,
     reports,
@@ -86,6 +87,7 @@ for r in (
     assistant,
     assistant_plugins,
     cash,
+    invoice_agents,
     assistant_google,
 ):
     app.include_router(r.router, prefix=api)
