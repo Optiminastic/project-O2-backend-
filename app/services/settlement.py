@@ -129,7 +129,10 @@ def compute(inputs: SettlementInputs) -> Settlement:
 
     handed_total_expected = ZERO
     handed_total_actual = ZERO
-    receipts_without_gross = [r for r in inputs.receipts if r.gross is None]
+    # Only receipts from vendors in the flow enter steps 6 to 8; the loader filters too.
+    flow_ids = {v.vendor_id for v in flow}
+    receipts = [r for r in inputs.receipts if r.vendor_id in flow_ids]
+    receipts_without_gross = [r for r in receipts if r.gross is None]
     for r in receipts_without_gross:
         blockers.append(f"Cash receipt #{r.id} has no gross amount.")
 
@@ -145,7 +148,7 @@ def compute(inputs: SettlementInputs) -> Settlement:
         keeps = pct(paid_base, v.fee)
         steps.append(_step("vendor_keeps", "Vendor keeps", v.name, keeps, None))
         expected_handed = paid_base - keeps
-        mine = [r for r in inputs.receipts if r.vendor_id == v.vendor_id]
+        mine = [r for r in receipts if r.vendor_id == v.vendor_id]
         flagged = any(r.gross is None for r in mine)
         actual_handed = sum((r.gross for r in mine if r.gross is not None), ZERO) if mine else None
         steps.append(_step("vendor_hands_over", "Vendor hands to cash agent", v.name, expected_handed, actual_handed,
@@ -153,7 +156,6 @@ def compute(inputs: SettlementInputs) -> Settlement:
         handed_total_expected += expected_handed
         handed_total_actual += actual_handed or ZERO
 
-    receipts = inputs.receipts
     if receipts:
         expected_fee = sum((pct(r.gross, r.rate) for r in receipts if r.gross is not None), ZERO)
         actual_fee = sum(((r.gross - r.amount) for r in receipts if r.gross is not None), ZERO)
@@ -208,9 +210,20 @@ def compute(inputs: SettlementInputs) -> Settlement:
                       information=list(inputs.information), bill_allocations=list(inputs.bill_allocations))
 
 
+_MIN_PLACES = Decimal("0.01")
+
+
+def _decimal_text(value: Decimal) -> str:
+    """Plain digits, trailing zeros dropped but never below two places: 114.840000 -> "114.84", 300 -> "300.00"."""
+    trimmed = value.normalize()
+    if trimmed.as_tuple().exponent > -2:
+        trimmed = trimmed.quantize(_MIN_PLACES)
+    return format(trimmed, "f")
+
+
 def _jsonable(value):
     if isinstance(value, Decimal):
-        return str(value)
+        return _decimal_text(value)
     if isinstance(value, StepStatus):
         return value.value
     if isinstance(value, dict):

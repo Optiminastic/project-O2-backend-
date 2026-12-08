@@ -127,7 +127,8 @@ def test_to_json_is_plain_strings_with_the_formula_version():
     inputs = _inputs()
     data = to_json(compute(inputs), inputs)
     assert data["formula_version"] == "2026-12-08.v5"
-    assert data["settlement"]["reconciliation"]["bank_receipts"] == "116"
+    assert data["settlement"]["reconciliation"]["bank_receipts"] == "116.00"
+    assert data["settlement"]["steps"][2]["expected"] == "114.84"
     assert data["settlement"]["steps"][0]["status"] == "matched"
     json.dumps(data)  # nothing left that JSON cannot carry
 
@@ -141,3 +142,13 @@ def test_flags_block_information_does_not_and_bill_allocations_pass_through():
     assert "Bill VB-2 has no lines and no valid project." not in s.blockers
     assert s.information == ["Bill VB-2 has no lines and no valid project."]
     assert s.bill_allocations == rows
+
+
+def test_a_receipt_from_a_vendor_outside_the_flow_is_ignored():
+    plain = _vendor(id=2, participating=False, agreed="500", paid="300", tds="0")
+    before = compute(_inputs(vendors=[_vendor(), plain]))
+    stray = ReceiptIn(id=8, vendor_id=2, amount=D("50"), gross=None, fee=D("0.1"), rate=D("0.2"))
+    after = compute(_inputs(vendors=[_vendor(), plain], receipts=[_flowchart_receipt(), stray]))
+    assert not [b for b in after.blockers if "Cash receipt" in b]
+    for key in ("cash_agent_keeps", "cash_received"):
+        assert _step(after, key) == _step(before, key)

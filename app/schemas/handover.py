@@ -26,9 +26,11 @@ class HandoverOut(BaseModel):
     amount: float
     handover_date: date
     received_by: str
+    created_by_id: int | None
     created_by_name: str | None
     slip_name: str | None
     slip_uploaded_at: datetime | None
+    slip_uploaded_by_id: int | None
     slip_uploaded_by_name: str | None
     slip_verified_at: datetime | None
     slip_verified_by_name: str | None

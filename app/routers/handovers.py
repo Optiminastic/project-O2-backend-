@@ -27,8 +27,10 @@ def _name(db: Session, user_id: int | None) -> str | None:
 def _out(db: Session, h: AgentCashHandover) -> HandoverOut:
     return HandoverOut(
         id=h.id, agent_id=h.agent_id, agent_name=h.agent.business_name, amount=float(h.amount),
-        handover_date=h.handover_date, received_by=h.received_by, created_by_name=_name(db, h.created_by_id),
-        slip_name=h.slip_name, slip_uploaded_at=h.slip_uploaded_at, slip_uploaded_by_name=_name(db, h.slip_uploaded_by_id),
+        handover_date=h.handover_date, received_by=h.received_by, created_by_id=h.created_by_id,
+        created_by_name=_name(db, h.created_by_id),
+        slip_name=h.slip_name, slip_uploaded_at=h.slip_uploaded_at, slip_uploaded_by_id=h.slip_uploaded_by_id,
+        slip_uploaded_by_name=_name(db, h.slip_uploaded_by_id),
         slip_verified_at=h.slip_verified_at, slip_verified_by_name=_name(db, h.slip_verified_by_id),
         voided_at=h.voided_at, voided_by_name=_name(db, h.voided_by_id), void_reason=h.void_reason,
         state=handovers.evidence_state(h),

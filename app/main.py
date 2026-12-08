@@ -35,6 +35,7 @@ from app.routers import (
     assistant_google,
     handovers,
     compliance,
+    settlement,
 )
 
 
@@ -93,6 +94,7 @@ for r in (
     assistant_google,
     handovers,
     compliance,
+    settlement,
 ):
     app.include_router(r.router, prefix=api)
 
