@@ -7,7 +7,14 @@ from app.core.deps import get_current_user, require_roles
 from app.core.rbac import HISTORY_ROLES
 from app.database import get_db
 from app.models import Agent, InvoiceAgentEvent, User
-from app.schemas.invoice_agent import AgentEventOut, RateConfirm
+from app.schemas.invoice_agent import (
+    AgentEventOut,
+    BatchConfirmIn,
+    BatchPreviewIn,
+    BatchResultOut,
+    BatchRowOut,
+    RateConfirm,
+)
 from app.services import invoice_agents
 
 router = APIRouter(prefix="/invoices", tags=["invoice-agents"])
@@ -23,6 +30,22 @@ def _event_out(db: Session, e: InvoiceAgentEvent) -> AgentEventOut:
                          new_agent_id=e.new_agent_id, new_agent_name=name(e.new_agent_id), old_rate=e.old_rate,
                          new_rate=e.new_rate, old_amount=e.old_amount, new_amount=e.new_amount, reason=e.reason,
                          user_name=user.name if user else None, created_at=e.created_at)
+
+
+# Declared before the /{invoice_id}/... routes so "agent-rate" is never read as an id.
+@router.post("/agent-rate/batch/preview", response_model=list[BatchRowOut])
+def batch_preview(payload: BatchPreviewIn, db: Session = Depends(get_db),
+                  _: User = Depends(require_roles(*HISTORY_ROLES))):
+    return [BatchRowOut(**{**r.__dict__, "taxable": float(r.taxable), "commission": float(r.commission)})
+            for r in invoice_agents.preview_rates(db, payload.invoice_ids, payload.rate)]
+
+
+@router.post("/agent-rate/batch/confirm", response_model=BatchResultOut)
+def batch_confirm(payload: BatchConfirmIn, db: Session = Depends(get_db),
+                  user: User = Depends(require_roles(*HISTORY_ROLES))):
+    batch_id = invoice_agents.confirm_rates(db, payload.invoice_ids, payload.rate, payload.reason, user)
+    db.commit()
+    return BatchResultOut(batch_id=batch_id, invoice_ids=payload.invoice_ids)
 
 
 @router.get("/{invoice_id}/agent-events", response_model=list[AgentEventOut])

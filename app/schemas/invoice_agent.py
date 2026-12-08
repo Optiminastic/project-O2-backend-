@@ -38,3 +38,35 @@ class AgentEventOut(BaseModel):
     reason: str | None
     user_name: str | None
     created_at: datetime
+
+
+class BatchPreviewIn(BaseModel):
+    invoice_ids: list[int] = Field(min_length=1, max_length=200)
+    rate: Decimal = Field(ge=0, le=100, max_digits=8, decimal_places=4)
+
+    @field_validator("invoice_ids")
+    @classmethod
+    def _unique(cls, v: list[int]) -> list[int]:
+        if len(set(v)) != len(v):
+            raise ValueError("Each invoice can be chosen once")
+        return v
+
+
+class BatchConfirmIn(BatchPreviewIn, Reasoned):
+    pass
+
+
+class BatchRowOut(BaseModel):
+    invoice_id: int
+    number: str | None
+    agent_id: int | None
+    agent_name: str | None
+    taxable: float
+    commission: float
+    ok: bool
+    problem: str | None
+
+
+class BatchResultOut(BaseModel):
+    batch_id: str
+    invoice_ids: list[int]

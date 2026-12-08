@@ -3,6 +3,8 @@
 Every capture, confirmation and change writes an insert-only InvoiceAgentEvent and an audit entry.
 """
 
+import uuid
+from dataclasses import dataclass
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -10,13 +12,27 @@ from sqlalchemy.orm import Session
 
 from app.core.money import dec, pct, rate
 from app.models import Agent, ClientInvoice, InvoiceAgentEvent, InvoiceStatus, User
-from app.models.settlement import AGENT_EVENT_CAPTURED, AGENT_EVENT_HISTORICAL
+from app.models.settlement import AGENT_EVENT_CAPTURED, AGENT_EVENT_HISTORICAL, SETTLEMENT_FINALIZED
 from app.services.audit import log_action
-from app.services.locks import assert_not_finalized, lock_projects, lock_rows
+from app.services.locks import FINALIZED_MESSAGE, assert_not_finalized, lock_projects, lock_rows, settlement_status
 
 ENTITY = "ClientInvoice"
 ALREADY_CAPTURED = "This invoice's agent rate is already captured. Use Change agent to correct it."
 NOT_ISSUED = "Only an issued tax invoice has an agent commission."
+MAX_BATCH = 200
+ONE_AGENT = "A batch must be invoices of one agent."
+
+
+@dataclass(frozen=True)
+class BatchRow:
+    invoice_id: int
+    number: str | None
+    agent_id: int | None
+    agent_name: str | None
+    taxable: Decimal
+    commission: Decimal
+    ok: bool
+    problem: str | None
 
 
 def commission_for(taxable: float, agent_rate: Decimal) -> Decimal:
@@ -54,14 +70,55 @@ def locked_issued_invoice(db: Session, invoice_id: int) -> ClientInvoice:
     return invoice
 
 
-def confirm_historical_rate(db: Session, invoice_id: int, agent_rate: Decimal, reason: str, user: User) -> ClientInvoice:
-    invoice = locked_issued_invoice(db, invoice_id)
+def _problem(db: Session, invoice: ClientInvoice) -> str | None:
+    if not invoice.invoice_number or invoice.status == InvoiceStatus.CANCELLED:
+        return NOT_ISSUED
     if invoice.agent_commission_rate is not None:
-        raise HTTPException(400, ALREADY_CAPTURED)
-    amount = _set(invoice, agent_rate)
-    db.add(InvoiceAgentEvent(invoice_id=invoice.id, kind=AGENT_EVENT_HISTORICAL, new_agent_id=invoice.agent_id,
-                             new_rate=agent_rate, new_amount=amount, reason=reason, user_id=user.id))
-    agent = db.get(Agent, invoice.agent_id) if invoice.agent_id else None
-    log_action(db, user, "Confirmed historical agent rate", ENTITY, invoice.id,
-               f"{invoice.invoice_number} {agent.business_name if agent else '-'} {agent_rate}% = Rs {amount}: {reason}")
-    return invoice
+        return ALREADY_CAPTURED
+    if invoice.project_id and settlement_status(db, invoice.project_id) == SETTLEMENT_FINALIZED:
+        return FINALIZED_MESSAGE
+    return None
+
+
+def preview_rates(db: Session, invoice_ids: list[int], agent_rate: Decimal) -> list[BatchRow]:
+    rows = []
+    for invoice_id in invoice_ids:
+        inv = db.get(ClientInvoice, invoice_id)
+        if inv is None:
+            rows.append(BatchRow(invoice_id, None, None, None, Decimal(0), Decimal(0), False, "Invoice not found"))
+            continue
+        agent = db.get(Agent, inv.agent_id) if inv.agent_id else None
+        problem = _problem(db, inv)
+        rows.append(BatchRow(inv.id, inv.invoice_number, inv.agent_id, agent.business_name if agent else None,
+                             dec(inv.taxable_value), commission_for(inv.taxable_value, agent_rate), problem is None, problem))
+    return rows
+
+
+def confirm_rates(db: Session, invoice_ids: list[int], agent_rate: Decimal, reason: str, user: User) -> str:
+    """Confirm one rate for several invoices of one agent. All or nothing: any problem raises before any write."""
+    unlocked = [db.get(ClientInvoice, i) for i in invoice_ids]
+    if any(inv is None for inv in unlocked):
+        raise HTTPException(404, "Invoice not found")
+    lock_projects(db, [inv.project_id for inv in unlocked if inv.project_id])
+    invoices = lock_rows(db, ClientInvoice, invoice_ids)
+    for inv in invoices:
+        db.refresh(inv)
+    if len({inv.agent_id for inv in invoices}) != 1:
+        raise HTTPException(400, ONE_AGENT)
+    for inv in invoices:
+        problem = _problem(db, inv)
+        if problem:
+            raise HTTPException(409 if problem == FINALIZED_MESSAGE else 400, problem)
+    batch_id = str(uuid.uuid4())
+    agent = db.get(Agent, invoices[0].agent_id) if invoices[0].agent_id else None
+    for inv in invoices:
+        amount = _set(inv, agent_rate)
+        db.add(InvoiceAgentEvent(invoice_id=inv.id, kind=AGENT_EVENT_HISTORICAL, new_agent_id=inv.agent_id,
+                                 new_rate=agent_rate, new_amount=amount, reason=reason, user_id=user.id, batch_id=batch_id))
+        log_action(db, user, "Confirmed historical agent rate", ENTITY, inv.id,
+                   f"{inv.invoice_number} {agent.business_name if agent else '-'} {agent_rate}% = Rs {amount}: {reason} (batch {batch_id})")
+    return batch_id
+
+
+def confirm_historical_rate(db: Session, invoice_id: int, agent_rate: Decimal, reason: str, user: User) -> str:
+    return confirm_rates(db, [invoice_id], agent_rate, reason, user)
