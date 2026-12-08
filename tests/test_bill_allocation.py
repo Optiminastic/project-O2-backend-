@@ -1,7 +1,14 @@
 from decimal import Decimal
 from types import SimpleNamespace as NS
 
-from app.services.bill_allocation import BASIS_BILL_PROJECT, BASIS_LINES, NEEDS_RECONCILIATION, allocate_bill, split_paise
+from app.services.bill_allocation import (
+    BASIS_BILL_PROJECT,
+    BASIS_LINES,
+    NEEDS_RECONCILIATION,
+    allocate_bill,
+    commission_shares,
+    split_paise,
+)
 
 ON = {10, 20, 30}  # projects the bill's vendor is assigned to
 
@@ -83,3 +90,21 @@ def test_zero_value_lines_split_nothing_or_flag_tax_they_cannot_split():
     assert {p: s.gst for p, s in a.per_project.items()} == {10: Decimal("0.00"), 20: Decimal("0.00")}
     b = allocate_bill(_bill([_line(1, 0.0, 10)], taxable=0.0, gst=1.0, tds=0.0), ON)
     assert b.basis == NEEDS_RECONCILIATION and b.per_project == {}
+
+
+def test_commission_follows_the_taxable_share_exactly():
+    bill = _bill([_line(1, 60.0, 10), _line(2, 40.0, 20)], taxable=100.0, gst=18.0, tds=2.0)
+    bill.commission_amount = 3.33
+    assert commission_shares(bill, allocate_bill(bill, ON)) == {10: Decimal("2.00"), 20: Decimal("1.33")}
+
+
+def test_commission_of_a_single_project_bill_goes_wholly_to_it():
+    bill = _bill([], taxable=100.0, gst=18.0, tds=2.0, project_id=10)
+    bill.commission_amount = 5.0
+    assert commission_shares(bill, allocate_bill(bill, ON)) == {10: Decimal("5.00")}
+
+
+def test_a_problem_bill_shares_no_commission():
+    bill = _bill([_line(1, 30.0, 10)], taxable=100.0, gst=18.0, tds=2.0)
+    bill.commission_amount = 5.0
+    assert commission_shares(bill, allocate_bill(bill, ON)) == {}

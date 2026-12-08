@@ -36,6 +36,7 @@ ALREADY_REPLACED = "That entry has already been replaced."
 SAME_DIRECTION = "A replacement must be the same kind of entry as the one it replaces."
 NO_DELETE = "Cash entries cannot be deleted. Void it with a reason."
 NOT_OLDER = "Only an older receipt without a gross amount can be corrected. Void and replace it instead."
+NOT_IN_FLOW = "Only a receipt from a vendor in the cash settlement flow can be corrected. Other vendors keep the fee recorded."
 
 _SIX = Decimal("0.000001")
 # A payout counts as paid only once it is released; Payment Ready is still only approved.
@@ -192,6 +193,8 @@ def correct_older_receipt(db: Session, entry_id: int, gross: Decimal, fee: Decim
         raise HTTPException(400, ALREADY_VOIDED)
     if entry.direction != CASH_IN or entry.gross_amount is not None:
         raise HTTPException(400, NOT_OLDER)
+    if entry.vendor is None or not entry.vendor.in_cash_settlement:
+        raise HTTPException(400, NOT_IN_FLOW)
     received = dec(entry.amount)
     if abs(gross - (received + fee)) > GROSS_TOLERANCE:
         raise HTTPException(400, f"Gross must equal the cash received (₹{received:,.2f}) plus the fee.")

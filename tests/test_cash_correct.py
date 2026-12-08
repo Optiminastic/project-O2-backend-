@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from app.models import CashEntry, CashReceiptCorrection
+from app.services.cash_rules import NOT_IN_FLOW
 from app.services.numbering import business_date
 from tests.conftest import auth_header
 from tests.settlement_fixtures import cash_agent, code_for, participating_vendor, release_payout
@@ -73,3 +74,19 @@ def test_a_voided_receipt_cannot_be_corrected(client, users, db, client_row):
     res = _correct(client, users["manager"], entry_id, "113.236473", "0.226473")
     assert res.status_code == 400
     assert "already voided" in res.json()["detail"]
+
+
+def test_a_receipt_from_a_vendor_outside_the_flow_cannot_be_corrected(client, users, db, client_row):
+    entry_id, _code, v, _agent = _older_receipt(client, users, db, client_row)
+    v = db.merge(v)
+    v.bill_share_rate = None
+    v.cash_return_fee_rate = None
+    db.commit()
+    res = _correct(client, users["manager"], entry_id, "113.236473", "0.226473")
+    assert res.status_code == 400
+    assert res.json()["detail"] == NOT_IN_FLOW
+    db.expire_all()
+    row = db.get(CashEntry, entry_id)
+    assert row.gross_amount is None
+    assert float(row.commission_amount) == 0.23
+    assert db.query(CashReceiptCorrection).filter_by(cash_entry_id=entry_id).count() == 0

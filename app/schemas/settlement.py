@@ -1,12 +1,25 @@
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.services.settlement import STEP_KEYS
+
+MAX_NOTE_LENGTH = 2000
 
 
 class ReconcileIn(BaseModel):
     """Notes keyed "{key}:{party}" (party empty for project-wide steps), one per short or over step."""
 
-    notes: dict[str, str] | None = Field(default=None, max_length=200)
+    notes: dict[str, Annotated[str, Field(max_length=MAX_NOTE_LENGTH)]] | None = Field(default=None, max_length=200)
+
+    @field_validator("notes")
+    @classmethod
+    def _known_steps(cls, notes: dict[str, str] | None) -> dict[str, str] | None:
+        unknown = sorted(k for k in notes or {} if ":" not in k or k.partition(":")[0] not in STEP_KEYS)
+        if unknown:
+            raise ValueError("Notes must be keyed by a settlement step: " + ", ".join(unknown))
+        return notes
 
 
 class SnapshotSummary(BaseModel):

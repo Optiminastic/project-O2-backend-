@@ -14,6 +14,9 @@ from app.core.money import StepStatus, pct, step_status
 
 FORMULA_VERSION = "2026-12-08.v5"
 ZERO = Decimal(0)
+# Every step key compute() can produce; reconcile notes are keyed by these.
+STEP_KEYS = frozenset({"invoiced", "bank_receipt", "paid_to_vendor", "vendor_keeps", "vendor_hands_over",
+                       "cash_agent_keeps", "cash_received", "agent_commission", "handed_to_agent"})
 
 
 @dataclass(frozen=True)

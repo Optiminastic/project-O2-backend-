@@ -15,6 +15,7 @@ from app.services.locks import assert_not_finalized, lock_projects, lock_rows
 ENTITY = "AgentCashHandover"
 SLIP_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
 MAX_SLIP_BYTES = 10 * 1024 * 1024
+SLIP_ALREADY_VERIFIED = "This slip is already verified. Void the handover and record it again to change the slip."
 
 
 def evidence_state(h: AgentCashHandover) -> str:
@@ -72,18 +73,19 @@ def attach_slip(db: Session, project_id: int, handover_id: int, content: bytes, 
     assert_not_finalized(db, [project_id])
     if h.voided_at:
         raise HTTPException(400, "This handover is voided.")
+    if h.slip_verified_at:
+        raise HTTPException(400, SLIP_ALREADY_VERIFIED)
     h.slip_path = storage.save(content, filename, content_type)
     h.slip_name = filename
     h.slip_uploaded_by_id = user.id
     h.slip_uploaded_at = datetime.now(timezone.utc)
-    h.slip_verified_by_id = None  # a new slip needs a new check
-    h.slip_verified_at = None
     log_action(db, user, "Uploaded handover slip", ENTITY, h.id, f"#{h.id} {filename}")
     return h
 
 
 def verify_slip(db: Session, project_id: int, handover_id: int, user: User) -> AgentCashHandover:
     h = _locked(db, project_id, handover_id)
+    assert_not_finalized(db, [project_id])
     if h.voided_at:
         raise HTTPException(400, "This handover is voided.")
     if not h.slip_path:

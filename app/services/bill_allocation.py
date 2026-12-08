@@ -101,3 +101,15 @@ def _by_lines(bill, lines) -> BillAllocation:
 def allocate_bill(bill, vendor_project_ids: set[int]) -> BillAllocation:
     lines = sorted(bill.lines, key=lambda line: line.id)
     return _by_lines(bill, lines) if lines else _by_bill_project(bill, vendor_project_ids)
+
+
+def commission_shares(bill, allocation: BillAllocation) -> dict[int, Decimal]:
+    """Optiminastic's commission on the bill, split over its projects by their share of the taxable value,
+    exact to the paisa like GST and TDS. A bill that needs reconciliation gives no shares."""
+    if allocation.problem:
+        return {}
+    weights = [(project_id, _paise(share.taxable)) for project_id, share in allocation.per_project.items()]
+    commission = _paise(bill.commission_amount)
+    if commission == 0 or sum(w for _, w in weights) <= 0:
+        return {project_id: _rupees(0) for project_id in allocation.per_project}
+    return {project_id: _rupees(paise) for project_id, paise in split_paise(commission, weights).items()}

@@ -1,7 +1,7 @@
 from decimal import Decimal as D
 
 from app.core.money import StepStatus
-from app.services.settlement import HandoverIn, InvoiceIn, ReceiptIn, SettlementInputs, VendorIn, compute
+from app.services.settlement import STEP_KEYS, HandoverIn, InvoiceIn, ReceiptIn, SettlementInputs, VendorIn, compute, to_json
 
 AGENT_A = 10
 
@@ -123,7 +123,6 @@ def test_no_cash_yet_is_waiting():
 def test_to_json_is_plain_strings_with_the_formula_version():
     import json
 
-    from app.services.settlement import to_json
     inputs = _inputs()
     data = to_json(compute(inputs), inputs)
     assert data["formula_version"] == "2026-12-08.v5"
@@ -152,3 +151,16 @@ def test_a_receipt_from_a_vendor_outside_the_flow_is_ignored():
     assert not [b for b in after.blockers if "Cash receipt" in b]
     for key in ("cash_agent_keeps", "cash_received"):
         assert _step(after, key) == _step(before, key)
+
+
+def test_every_step_key_is_known_to_reconcile_notes():
+    s = compute(_inputs())
+    assert {step.key for step in s.steps} == STEP_KEYS
+
+
+def test_bill_allocation_rows_are_written_as_decimal_text():
+    rows = [{"bill_id": 1, "source": "bill_line_allocation", "taxable": D("60.00"), "gst": D("10.8"), "tds": D("0"),
+             "problem": None}]
+    out = to_json(compute(_inputs(bill_allocations=rows)), _inputs(bill_allocations=rows))
+    (row,) = out["settlement"]["bill_allocations"]
+    assert (row["taxable"], row["gst"], row["tds"]) == ("60.00", "10.80", "0.00")

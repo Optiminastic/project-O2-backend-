@@ -15,7 +15,7 @@ from app.schemas.settlement import SettlementView
 from app.services import compliance_gate
 from app.services.audit import log_action
 from app.services.locks import lock_projects, lock_rows
-from app.services.settlement import compute, to_json
+from app.services.settlement import Settlement, compute, to_json
 from app.services.settlement_loader import load_inputs
 
 NOT_CLEARED = "This flow is not cleared by the CA yet. A settlement cannot be finalized."
@@ -69,14 +69,27 @@ def _refuse_blockers(blockers: list[str]) -> None:
         raise HTTPException(400, "Resolve first: " + " ".join(blockers))
 
 
+def _unexplained(result: Settlement, notes: dict[str, str]) -> list[str]:
+    """Short or over steps without a note, named for the user."""
+    return [f"{s.label} ({s.party})" if s.party else s.label for s in result.steps
+            if s.status in (StepStatus.SHORT, StepStatus.OVER) and note_key(s.key, s.party) not in notes]
+
+
+def _reconciled_notes(db: Session, project_id: int) -> dict[str, str]:
+    """The notes saved with the latest move to Reconciled."""
+    event = (db.query(SettlementEvent)
+             .filter_by(project_id=project_id, to_status=SETTLEMENT_RECONCILED)
+             .order_by(SettlementEvent.id.desc()).first())
+    return json.loads(event.reason) if event and event.reason else {}
+
+
 def reconcile(db: Session, project_id: int, user: User, notes: dict[str, str] | None = None) -> None:
     row = _row(db, project_id)
     _expect(row, SETTLEMENT_DRAFT)
     result = compute(load_inputs(db, project_id))
     _refuse_blockers(result.blockers)
     notes = {k: v.strip() for k, v in (notes or {}).items() if v and v.strip()}
-    unexplained = [f"{s.label} ({s.party})" if s.party else s.label for s in result.steps
-                   if s.status in (StepStatus.SHORT, StepStatus.OVER) and note_key(s.key, s.party) not in notes]
+    unexplained = _unexplained(result, notes)
     if unexplained:
         raise HTTPException(400, "Add a note for each difference: " + ", ".join(unexplained))
     _event(db, row, SETTLEMENT_RECONCILED, user, reason=json.dumps(notes, sort_keys=True) if notes else None)
@@ -105,6 +118,10 @@ def finalize(db: Session, project_id: int, user: User, lock: bool = True) -> Set
     inputs = load_inputs(db, project_id)
     result = compute(inputs)
     _refuse_blockers(result.blockers)
+    unexplained = _unexplained(result, _reconciled_notes(db, project_id))
+    if unexplained:
+        raise HTTPException(400, "A difference appeared after Reconcile with no note: " + ", ".join(unexplained)
+                            + ". Un-reconcile and add a note.")
     payload = to_json(result, inputs)
     latest = db.query(func.coalesce(func.max(SettlementSnapshot.version), 0)).filter_by(project_id=project_id).scalar()
     snap = SettlementSnapshot(project_id=project_id, version=latest + 1, snapshot=payload,

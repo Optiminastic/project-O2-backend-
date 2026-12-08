@@ -98,3 +98,19 @@ def test_concurrent_handovers_cannot_pass_the_cash(client, users, db, client_row
 def test_coordinator_cannot_record(client, users, db, client_row):
     project_id = _project_with_cash(client, users, db, client_row)
     assert _handover(client, users["coordinator"], project_id, referral_agent(db).id).status_code == 403
+
+
+def test_a_verified_slip_cannot_be_replaced(client, users, db, client_row):
+    project_id = _project_with_cash(client, users, db, client_row)
+    h = _handover(client, users["exec"], project_id, referral_agent(db).id).json()
+    slip = f"/api/projects/{project_id}/handovers/{h['id']}/slip"
+    assert client.post(slip, files={"file": ("slip.pdf", PDF, "application/pdf")},
+                       headers=auth_header(users["exec"])).status_code == 200
+    assert client.post(f"/api/projects/{project_id}/handovers/{h['id']}/verify",
+                       headers=auth_header(users["manager"])).status_code == 200
+    again = client.post(slip, files={"file": ("other.pdf", PDF, "application/pdf")}, headers=auth_header(users["exec"]))
+    assert again.status_code == 400
+    assert again.json()["detail"] == "This slip is already verified. Void the handover and record it again to change the slip."
+    db.expire_all()
+    row = db.get(AgentCashHandover, h["id"])
+    assert row.slip_name == "slip.pdf" and row.slip_verified_at is not None

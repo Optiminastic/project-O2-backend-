@@ -1,8 +1,10 @@
 """Reads one project's records into SettlementInputs. Voided entries and cancelled invoices never enter.
 
 Vendor bill TDS and input GST come from each bill's allocation to this project (app.services.bill_allocation).
+Optiminastic's commission on payouts is shared to the project the same way, by taxable value.
 A bill that cannot be allocated, or a paid payout that is not tied to a bill line, blocks Reconcile only on a
 project with at least one participating vendor; elsewhere it is listed for information (design v6.1, 5 and 7).
+A payout on a valid single-project bill (no lines) is tied to that project by the bill itself.
 """
 
 from dataclasses import dataclass, field
@@ -29,12 +31,13 @@ from app.models import (
     VendorInvoiceLine,
 )
 from app.models.cash import CASH_IN
-from app.services.bill_allocation import ProjectShare, allocate_bill
+from app.services.bill_allocation import BASIS_BILL_PROJECT, BASIS_LINES, ProjectShare, allocate_bill, commission_shares
 from app.services.cash_rules import PAID_STATUSES
 from app.services.settlement import HandoverIn, InvoiceIn, ReceiptIn, SettlementInputs, VendorIn
 
 ZERO = Decimal(0)
 _NONE = Decimal("0.00")  # the share recorded for a bill that cannot be allocated
+_PAISA_TOLERANCE = Decimal("0.005")
 
 
 @dataclass
@@ -43,6 +46,8 @@ class _Bills:
 
     rows: list[dict] = field(default_factory=list)
     shares: dict[int, ProjectShare] = field(default_factory=dict)  # bill id -> share, clean bills only
+    commission: dict[int, Decimal] = field(default_factory=dict)  # bill id -> Optiminastic commission here, clean bills only
+    basis_of: dict[int, str | None] = field(default_factory=dict)  # bill id -> allocation source
     vendor_of: dict[int, int] = field(default_factory=dict)  # bill id -> vendor id
     gstin_of: dict[int, bool] = field(default_factory=dict)  # bill id -> vendor GSTIN on the bill
     problems: list[str] = field(default_factory=list)
@@ -76,32 +81,55 @@ def _bills(db: Session, project_id: int, code_ids: list[int]) -> _Bills:
             projects_by_vendor[b.vendor_id] = vendor_project_ids(db, b.vendor_id)
         allocation = allocate_bill(b, projects_by_vendor[b.vendor_id])
         share = None if allocation.problem else allocation.per_project.get(project_id)
+        # Decimals here; the snapshot writes them as text through settlement._decimal_text.
         out.rows.append({"bill_id": b.id, "number": b.invoice_number, "source": allocation.basis,
-                         "taxable": str(share.taxable if share else _NONE),
-                         "gst": str(share.gst if share else _NONE),
-                         "tds": str(share.tds if share else _NONE),
+                         "taxable": share.taxable if share else _NONE,
+                         "gst": share.gst if share else _NONE,
+                         "tds": share.tds if share else _NONE,
                          "problem": allocation.problem})
         out.vendor_of[b.id] = b.vendor_id
+        out.basis_of[b.id] = allocation.basis
         out.gstin_of[b.id] = b.vendor_gstin is not None
         if allocation.problem:
             out.problems.append(allocation.problem)
         elif share:
             out.shares[b.id] = share
+            out.commission[b.id] = commission_shares(b, allocation).get(project_id, _NONE)
     return out
 
 
-def _unlinked_payouts(db: Session, bill_ids: list[int]) -> list[str]:
+def _untied_amount(approval: PaymentApproval, basis_of: dict[int, str | None]) -> Decimal:
+    """The part of a paid payout on the project's bills that no bill line carries.
+
+    A problem bill ties nothing. A bill with lines ties only allocations to a line. A valid single-project
+    bill ties its whole amount to its project, with or without allocations.
+    """
+    if not approval.allocations:
+        own = basis_of.get(approval.vendor_invoice_id)
+        return ZERO if own == BASIS_BILL_PROJECT else dec(approval.amount)
+    untied = ZERO
+    for a in approval.allocations:
+        basis = basis_of.get(a.vendor_invoice_id)
+        if a.vendor_invoice_id not in basis_of or basis == BASIS_BILL_PROJECT:
+            continue  # another project's bill, or tied by its single project
+        if a.line_id is None or basis != BASIS_LINES:
+            untied += dec(a.amount)
+    return untied
+
+
+def _unlinked_payouts(db: Session, basis_of: dict[int, str | None]) -> list[str]:
     """Paid payouts on the project's bills with an amount no bill line carries, so no UPS code can hold it."""
-    if not bill_ids:
+    if not basis_of:
         return []
-    lineless_allocation = (db.query(PayoutAllocation.approval_id)
-                           .filter(PayoutAllocation.line_id.is_(None), PayoutAllocation.vendor_invoice_id.in_(bill_ids)))
-    no_allocation = PaymentApproval.vendor_invoice_id.in_(bill_ids) & ~PaymentApproval.allocations.any()
-    rows = (db.query(PaymentApproval.id)
-            .filter(PaymentApproval.status.in_(PAID_STATUSES),
-                    or_(PaymentApproval.id.in_(lineless_allocation), no_allocation))
-            .order_by(PaymentApproval.id).all())
-    return [f"Payout #{r[0]} is not tied to a bill line; Finance must reconcile it." for r in rows]
+    bill_ids = list(basis_of)
+    on_bills = db.query(PayoutAllocation.approval_id).filter(PayoutAllocation.vendor_invoice_id.in_(bill_ids))
+    approvals = (db.query(PaymentApproval)
+                 .filter(PaymentApproval.status.in_(PAID_STATUSES),
+                         or_(PaymentApproval.id.in_(on_bills),
+                             PaymentApproval.vendor_invoice_id.in_(bill_ids) & ~PaymentApproval.allocations.any()))
+                 .order_by(PaymentApproval.id).all())
+    return [f"Payout #{a.id} is not tied to a bill line; Finance must reconcile it." for a in approvals
+            if _untied_amount(a, basis_of) > _PAISA_TOLERANCE]
 
 
 def _invoices(db: Session, project_id: int) -> list[InvoiceIn]:
@@ -132,23 +160,13 @@ def _paid_on_codes(db: Session, code_ids: list[int]) -> Decimal:
     return sum((dec(a) for (a,) in amounts), ZERO)
 
 
-def _opti_commission(db: Session, code_ids: list[int]) -> Decimal:
-    if not code_ids:
-        return ZERO
-    bills = (db.query(VendorInvoice)
-             .filter(VendorInvoice.id.in_(db.query(VendorInvoiceLine.vendor_invoice_id)
-                                          .filter(VendorInvoiceLine.assignment_id.in_(code_ids))))
-             .all())
-    return sum((dec(b.commission_amount) for b in bills), ZERO)
-
-
 def _vendors(db: Session, project_id: int, bills: _Bills) -> list[VendorIn]:
     out = []
     for pv in db.query(ProjectVendor).filter_by(project_id=project_id).order_by(ProjectVendor.id):
         vendor = db.get(Vendor, pv.vendor_id)
         code_ids = [s.id for s in pv.services]
         tds = sum((share.tds for bill_id, share in bills.shares.items() if bills.vendor_of[bill_id] == vendor.id), ZERO)
-        opti = _opti_commission(db, code_ids)
+        opti = sum((c for bill_id, c in bills.commission.items() if bills.vendor_of[bill_id] == vendor.id), ZERO)
         out.append(VendorIn(vendor_id=vendor.id, name=vendor.business_name, participating=vendor.in_cash_settlement,
                             share=vendor.bill_share_rate, fee=vendor.cash_return_fee_rate, agreed_cost=dec(pv.agreed_cost),
                             paid=_paid_on_codes(db, code_ids), tds=tds, opti_commission=opti,
@@ -184,7 +202,7 @@ def load_inputs(db: Session, project_id: int) -> SettlementInputs:
     bills = _bills(db, project_id, code_ids)
     invoices = _invoices(db, project_id)
     vendors = _vendors(db, project_id, bills)
-    problems = _dedupe(bills.problems + _unlinked_payouts(db, [row["bill_id"] for row in bills.rows]))
+    problems = _dedupe(bills.problems + _unlinked_payouts(db, bills.basis_of))
     participating_project = any(v.participating for v in vendors)
     input_gst = sum((share.gst for bill_id, share in bills.shares.items() if bills.gstin_of[bill_id]), ZERO)
     return SettlementInputs(

@@ -1,9 +1,8 @@
 import pytest
-from sqlalchemy import text
 
 from app.models import SettlementSnapshot
 from tests.conftest import auth_header
-from tests.settlement_fixtures import assigned_vendor, full_flow_project, plain_project  # flowchart project end to end
+from tests.settlement_fixtures import assigned_vendor, full_flow_project, plain_project
 
 
 @pytest.fixture
@@ -97,6 +96,21 @@ def test_cash_changes_refused_while_finalized(client, users, db, client_row, cle
     assert res.status_code == 409
 
 
+def test_slip_verification_refused_while_finalized(client, users, db, client_row, cleared):
+    from app.models import AgentCashHandover
+    project_id = full_flow_project(client, users, db, client_row)
+    _post(client, users["manager"], project_id, "reconcile")
+    assert _post(client, users["cfo"], project_id, "finalize").status_code == 200
+    handover = db.query(AgentCashHandover).filter_by(project_id=project_id).one()
+    handover.slip_verified_at = None  # a slip left unverified, as if the check had been missed
+    handover.slip_verified_by_id = None
+    db.commit()
+    res = client.post(f"/api/projects/{project_id}/handovers/{handover.id}/verify", headers=auth_header(users["cfo"]))
+    assert res.status_code == 409
+    db.expire_all()
+    assert db.get(AgentCashHandover, handover.id).slip_verified_at is None
+
+
 def test_two_finalizations_race_to_one(client, users, db, client_row, cleared):
     from app.services.locks import lock_projects
     from tests.settlement_fixtures import run_while_locked
@@ -110,7 +124,7 @@ def test_two_finalizations_race_to_one(client, users, db, client_row, cleared):
 
     res = run_while_locked(lambda h: lock_projects(h, [project_id]),
                            lambda: _post(client, users["cfo"], project_id, "finalize"), meanwhile)
-    assert res.status_code == 409 or res.status_code == 400
+    assert res.status_code == 409
     assert db.query(SettlementSnapshot).filter_by(project_id=project_id).count() == 1
 
 
@@ -186,7 +200,7 @@ def test_mismatched_bill_blocks_only_a_participating_project(client, users, db, 
 
 
 def test_lineless_bill_records_the_single_project_bill_source(client, users, db, client_row):
-    from tests.settlement_fixtures import lineless_bill, plain_vendor
+    from tests.settlement_fixtures import lineless_bill
     project_id = full_flow_project(client, users, db, client_row)
     bill_id = lineless_bill(db, assigned_vendor(db, project_id, n=6), project_id, taxable=100.0, gst=18.0, tds=2.0)
     s = client.get(f"/api/projects/{project_id}/settlement", headers=auth_header(users["exec"])).json()["settlement"]
@@ -207,28 +221,102 @@ def test_bill_allocations_go_into_the_snapshot_unchanged(client, users, db, clie
     assert snap.snapshot["settlement"]["bill_allocations"] == live["bill_allocations"]
 
 
-def test_an_unlinked_paid_payout_blocks_only_a_participating_project(client, users, db, client_row):
+def _paid_payout(db, vendor, bill_id, amount, line_id=None):
     from app.models import ApprovalStatus, PaymentApproval, PayoutAllocation
-    from tests.settlement_fixtures import lineless_bill
+    approval = PaymentApproval(payee_name=vendor.business_name, amount=amount, vendor_id=vendor.id,
+                               vendor_invoice_id=bill_id, status=ApprovalStatus.PAYMENT_RELEASED)
+    db.add(approval)
+    db.flush()
+    db.add(PayoutAllocation(approval_id=approval.id, vendor_invoice_id=bill_id, line_id=line_id, amount=amount))
+    db.commit()
+    return approval.id
+
+
+UNLINKED = "Payout #{} is not tied to a bill line; Finance must reconcile it."
+
+
+def test_an_unlinked_paid_payout_blocks_only_a_participating_project(client, users, db, client_row):
+    from tests.settlement_fixtures import bill_with_lines, code_for, plain_vendor
     project_id = full_flow_project(client, users, db, client_row)
     other_project = plain_project(db, client_row)
     ids = []
     for pid, n in ((project_id, 8), (other_project, 9)):
-        v = assigned_vendor(db, pid, n=n)
-        bill_id = lineless_bill(db, v, pid, taxable=50.0, gst=9.0, tds=1.0)
-        approval = PaymentApproval(payee_name=v.business_name, amount=50, vendor_id=v.id, vendor_invoice_id=bill_id,
-                                   status=ApprovalStatus.PAYMENT_RELEASED)
-        db.add(approval)
-        db.flush()
-        db.add(PayoutAllocation(approval_id=approval.id, vendor_invoice_id=bill_id, line_id=None, amount=50))
-        db.commit()
-        ids.append(approval.id)
+        v = plain_vendor(db, n=n)
+        bill_id = bill_with_lines(db, v, [(code_for(v, client_row, project_id=pid), 50.0)], taxable=50.0, gst=9.0, tds=1.0)
+        ids.append(_paid_payout(db, v, bill_id, 50))  # the bill has a line, the payout is not tied to it
     flow = client.get(f"/api/projects/{project_id}/settlement", headers=auth_header(users["exec"])).json()["settlement"]
     plain = client.get(f"/api/projects/{other_project}/settlement", headers=auth_header(users["exec"])).json()["settlement"]
-    message = "Payout #{} is not tied to a bill line; Finance must reconcile it."
-    assert message.format(ids[0]) in flow["blockers"]
-    assert not plain["blockers"] and message.format(ids[1]) in plain["information"]
+    assert UNLINKED.format(ids[0]) in flow["blockers"]
+    assert not plain["blockers"] and UNLINKED.format(ids[1]) in plain["information"]
     assert _post(client, users["manager"], project_id, "reconcile").status_code == 400
+
+
+def test_a_payout_partly_off_the_bill_lines_is_unlinked(client, users, db, client_row):
+    from app.models import ApprovalStatus, PaymentApproval, PayoutAllocation, VendorInvoice
+    from tests.settlement_fixtures import bill_with_lines, code_for, plain_vendor
+    project_id = full_flow_project(client, users, db, client_row)
+    v = plain_vendor(db, n=10)
+    bill_id = bill_with_lines(db, v, [(code_for(v, client_row, project_id=project_id), 50.0)], taxable=50.0)
+    line_id = db.get(VendorInvoice, bill_id).lines[0].id
+    approval = PaymentApproval(payee_name=v.business_name, amount=50, vendor_id=v.id, vendor_invoice_id=bill_id,
+                               status=ApprovalStatus.PAYMENT_RELEASED)
+    db.add(approval)
+    db.flush()
+    db.add_all([PayoutAllocation(approval_id=approval.id, vendor_invoice_id=bill_id, line_id=line_id, amount=30),
+                PayoutAllocation(approval_id=approval.id, vendor_invoice_id=bill_id, line_id=None, amount=20)])
+    tied = _paid_payout(db, v, bill_id, 10, line_id=line_id)
+    flow = client.get(f"/api/projects/{project_id}/settlement", headers=auth_header(users["exec"])).json()["settlement"]
+    assert UNLINKED.format(approval.id) in flow["blockers"]
+    assert UNLINKED.format(tied) not in flow["blockers"]
+
+
+def test_a_payout_on_a_valid_single_project_bill_is_tied_to_the_project(client, users, db, client_row, cleared):
+    from app.models import ApprovalStatus, PaymentApproval
+    from tests.settlement_fixtures import lineless_bill
+    project_id = full_flow_project(client, users, db, client_row)
+    v = assigned_vendor(db, project_id, n=11)
+    bill_id = lineless_bill(db, v, project_id, taxable=50.0, gst=9.0, tds=1.0)
+    with_allocation = _paid_payout(db, v, bill_id, 30)
+    without = PaymentApproval(payee_name=v.business_name, amount=20, vendor_id=v.id, vendor_invoice_id=bill_id,
+                              status=ApprovalStatus.PAYMENT_RELEASED)
+    db.add(without)
+    db.commit()
+    s = client.get(f"/api/projects/{project_id}/settlement", headers=auth_header(users["exec"])).json()["settlement"]
+    assert not s["blockers"] and not s["information"]
+    assert UNLINKED.format(with_allocation) not in s["blockers"] + s["information"]
+    assert _post(client, users["manager"], project_id, "reconcile").status_code == 200
+    assert _post(client, users["cfo"], project_id, "finalize").status_code == 200
+
+
+def test_a_payout_on_a_problem_bill_is_unlinked(client, users, db, client_row):
+    from tests.settlement_fixtures import lineless_bill, plain_vendor
+    project_id = full_flow_project(client, users, db, client_row)
+    v = plain_vendor(db, n=12)  # not assigned to the project, so the lineless bill has no valid project
+    bill_id = lineless_bill(db, v, project_id, taxable=50.0, gst=9.0, tds=1.0)
+    approval_id = _paid_payout(db, v, bill_id, 50)
+    s = client.get(f"/api/projects/{project_id}/settlement", headers=auth_header(users["exec"])).json()["settlement"]
+    assert UNLINKED.format(approval_id) in s["blockers"]
+
+
+def test_optiminastic_commission_follows_the_taxable_share_and_skips_problem_bills(client, users, db, client_row):
+    from app.models import VendorInvoice
+    from tests.settlement_fixtures import bill_with_lines, code_for, plain_vendor
+    project_id = full_flow_project(client, users, db, client_row)
+    other_project = plain_project(db, client_row)
+    v = plain_vendor(db, n=13)
+    here, there = code_for(v, client_row, project_id=project_id), code_for(v, client_row, project_id=other_project)
+    split = bill_with_lines(db, v, [(here, 60.0), (there, 40.0)], taxable=100.0)
+    mismatched = bill_with_lines(db, v, [(there, 30.0)], taxable=100.0)
+    db.get(VendorInvoice, split).commission_amount = 3.33
+    db.get(VendorInvoice, mismatched).commission_amount = 5.0
+    db.commit()
+
+    def commission(pid):
+        s = client.get(f"/api/projects/{pid}/settlement", headers=auth_header(users["exec"])).json()["settlement"]
+        return s["reconciliation"]["optiminastic_commission_on_payouts"]
+
+    # 333 paise split 60/40: 199.8 and 133.2, the leftover paisa to the larger remainder.
+    assert (commission(project_id), commission(other_project)) == ("2.00", "1.33")
 
 
 def test_a_short_step_needs_a_note_keyed_by_step_and_party(client, users, db, client_row):
@@ -247,6 +335,47 @@ def test_a_short_step_needs_a_note_keyed_by_step_and_party(client, users, db, cl
     assert res.status_code == 200, res.text
     versions = client.get(f"/api/projects/{project_id}/settlement/versions", headers=auth_header(users["exec"])).json()
     assert "Client short-paid" in versions["events"][-1]["reason"]
+
+
+def test_a_difference_after_reconcile_blocks_finalize(client, users, db, client_row, cleared):
+    from app.models import Payment
+    project_id = full_flow_project(client, users, db, client_row)
+    assert _post(client, users["manager"], project_id, "reconcile").status_code == 200
+    payment = db.query(Payment).one()
+    payment.amount = 115.0
+    db.commit()
+    res = _post(client, users["cfo"], project_id, "finalize")
+    assert res.status_code == 400
+    assert res.json()["detail"].startswith("A difference appeared after Reconcile with no note: Bank receipt")
+    assert db.query(SettlementSnapshot).filter_by(project_id=project_id).count() == 0
+
+
+def test_a_difference_noted_at_reconcile_still_finalizes(client, users, db, client_row, cleared):
+    from app.models import Payment
+    project_id = full_flow_project(client, users, db, client_row)
+    payment = db.query(Payment).one()
+    payment.amount = 115.0
+    db.commit()
+    notes = {"bank_receipt:": "Client short-paid by one rupee", "paid_to_vendor:Flow Vendor 0": "Paid before"}
+    assert _post(client, users["manager"], project_id, "reconcile", {"notes": notes}).status_code == 200
+    assert _post(client, users["cfo"], project_id, "finalize").status_code == 200
+
+
+def test_reconcile_notes_must_name_a_step_and_stay_short(client, users, db, client_row):
+    project_id = full_flow_project(client, users, db, client_row)
+    for notes in ({"bank_receipt": "no colon"}, {"made_up:": "unknown step"}, {"bank_receipt:": "x" * 2001}):
+        res = _post(client, users["manager"], project_id, "reconcile", {"notes": notes})
+        assert res.status_code == 422, notes
+    ok = {"bank_receipt:": "x" * 2000, "paid_to_vendor:Flow Vendor 0": "fine"}
+    assert _post(client, users["manager"], project_id, "reconcile", {"notes": ok}).status_code == 200
+
+
+def test_reopen_needs_a_reason(client, users, db, client_row, cleared):
+    project_id = full_flow_project(client, users, db, client_row)
+    _post(client, users["manager"], project_id, "reconcile")
+    assert _post(client, users["cfo"], project_id, "finalize").status_code == 200
+    assert _post(client, users["ceo"], project_id, "reopen", {"reason": "   "}).status_code == 422
+    assert _post(client, users["ceo"], project_id, "reopen", {}).status_code == 422
 
 
 def test_unknown_project_is_404(client, users):
