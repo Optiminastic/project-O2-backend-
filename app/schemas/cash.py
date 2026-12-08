@@ -112,7 +112,8 @@ class CashMonthOut(BaseModel):
     invoice_total: float
     invoice_count: int
     cash_received: float
-    cash_paid: float
+    cash_paid: float  # cash payouts plus non-voided agent handovers
+    handed_to_agents: float = 0  # the handover part of cash_paid; never add it to cash_paid again
 
 
 class ReceiptCorrection(Reasoned):

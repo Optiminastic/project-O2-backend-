@@ -12,7 +12,7 @@ from app.core.money import HUNDRED, dec, rate
 from app.core.period import Period, month_period
 from app.core.rbac import HISTORY_ROLES, NON_EXEC
 from app.database import get_db
-from app.models import ClientInvoice, InvoiceStatus, Project, ProjectVendor, ProjectVendorService, User, UserRole, Vendor
+from app.models import AgentCashHandover, ClientInvoice, InvoiceStatus, Project, ProjectVendor, ProjectVendorService, User, UserRole, Vendor
 from app.models.cash import CASH_IN, CASH_OUT, CashAgent, CashEntry, CashEntryLine
 from app.schemas.cash import (
     CashAgentCreate,
@@ -342,7 +342,10 @@ def overview(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
-    """Month by month: total invoice value raised (taxable + GST), and cash received and paid out."""
+    """Month by month: total invoice value raised (taxable + GST), and cash received and paid out.
+
+    ``cash_paid`` includes non-voided agent handovers; ``handed_to_agents`` is that part on its own.
+    """
     keys = _months_back(datetime.now(BUSINESS_TZ).date(), months)
     start = date(int(keys[0][:4]), int(keys[0][5:]), 1)
 
@@ -366,12 +369,21 @@ def overview(
         .group_by(cash_month, CashEntry.direction)
         .all()
     }
+    handover_month = func.to_char(AgentCashHandover.handover_date, "YYYY-MM")
+    handed: dict[str, float] = {
+        m: float(total or 0)
+        for m, total in db.query(handover_month, func.sum(AgentCashHandover.amount))
+        .filter(AgentCashHandover.handover_date >= start, AgentCashHandover.voided_at.is_(None))
+        .group_by(handover_month)
+        .all()
+    }
     rows = []
     for m in keys:
         taxable, gst, total, n = invoices.get(m, (0.0, 0.0, 0.0, 0))
         rows.append(CashMonthOut(
             month=m, invoice_taxable=round(taxable, 2), invoice_gst=round(gst, 2), invoice_total=round(total, 2),
             invoice_count=n, cash_received=round(cash.get((m, CASH_IN), 0.0), 2),
-            cash_paid=round(cash.get((m, CASH_OUT), 0.0), 2),
+            cash_paid=round(cash.get((m, CASH_OUT), 0.0) + handed.get(m, 0.0), 2),
+            handed_to_agents=round(handed.get(m, 0.0), 2),
         ))
     return rows
