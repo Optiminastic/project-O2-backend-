@@ -77,3 +77,21 @@ def test_rates_are_numeric(db):
     db.commit()
     db.refresh(v)
     assert v.cash_return_fee_rate == Decimal("1.4000")
+
+
+def test_gate_tables_and_batch_id_exist():
+    tables = set(inspect(engine).get_table_names())
+    assert {"compliance_gates", "ca_clearance_events"} <= tables
+    assert "batch_id" in _columns("invoice_agent_events")
+
+
+def test_clearance_events_are_insert_only(db, users):
+    from app.models import CaClearanceEvent
+    e = CaClearanceEvent(gate_key="cash_settlement", action="enabled", document_path="x", document_name="x.pdf",
+                         document_sha256="0" * 64, user_id=users["ceo"].id)
+    db.add(e)
+    db.commit()
+    with pytest.raises((InternalError, ProgrammingError), match="insert-only"):
+        db.execute(text("UPDATE ca_clearance_events SET note = 'x' WHERE id = :id"), {"id": e.id})
+        db.commit()
+    db.rollback()

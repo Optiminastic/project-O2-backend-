@@ -11,7 +11,7 @@ from typing import Sequence, Union
 
 from alembic import op
 
-from app.schema_upgrades import INSERT_ONLY_TABLES, SETTLEMENT
+from app.schema_upgrades import HOUSE_AGENT_COMMISSION_BACKFILL, INSERT_ONLY_TABLES, SETTLEMENT
 
 revision: str = 'c4e8a2f6d1b9'
 down_revision: Union[str, None] = 'b3d7f1a9c5e2'
@@ -22,6 +22,7 @@ depends_on: Union[str, Sequence[str], None] = None
 def upgrade() -> None:
     for stmt in SETTLEMENT:
         op.execute(stmt)
+    op.execute(HOUSE_AGENT_COMMISSION_BACKFILL)
 
 
 def downgrade() -> None:
@@ -29,7 +30,7 @@ def downgrade() -> None:
     for table in INSERT_ONLY_TABLES:
         op.execute(f"DROP TRIGGER IF EXISTS {table}_insert_only ON {table}")
     op.execute("DROP FUNCTION IF EXISTS o2_insert_only()")
-    op.execute("DROP TABLE IF EXISTS settlement_events, project_settlements, settlement_snapshots, "
+    op.execute("DROP TABLE IF EXISTS compliance_gates, ca_clearance_events, settlement_events, project_settlements, settlement_snapshots, "
                "cash_receipt_corrections, invoice_agent_events, agent_cash_handovers")
     op.execute("ALTER TABLE client_invoices DROP COLUMN IF EXISTS agent_commission_amount, "
                "DROP COLUMN IF EXISTS agent_commission_rate")

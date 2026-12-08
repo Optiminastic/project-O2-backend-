@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import DDL, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, event, func
+from sqlalchemy import DDL, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, event, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -18,6 +18,7 @@ SETTLEMENT_FINALIZED = "Finalized"
 AGENT_EVENT_CAPTURED = "captured_at_issue"
 AGENT_EVENT_HISTORICAL = "historical_rate_confirmed"
 AGENT_EVENT_CEO_CHANGE = "ceo_agent_change"
+AGENT_EVENT_HOUSE_ZERO = "house_agent_zero"
 
 
 class AgentCashHandover(Base, TimestampMixin):
@@ -123,7 +124,42 @@ class InvoiceAgentEvent(Base):
     new_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CaClearanceEvent(Base):
+    """A CEO turning the CA clearance gate on (with the CA's letter) or off (with a reason). Insert-only."""
+
+    __tablename__ = "ca_clearance_events"
+    __table_args__ = (
+        CheckConstraint("action IN ('enabled', 'disabled')", name="ck_ca_clearance_events_action"),
+        CheckConstraint("action <> 'enabled' OR document_path IS NOT NULL", name="ck_ca_clearance_enable_has_letter"),
+        CheckConstraint("action <> 'disabled' OR reason IS NOT NULL", name="ck_ca_clearance_disable_has_reason"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    gate_key: Mapped[str] = mapped_column(String(40))
+    action: Mapped[str] = mapped_column(String(10))
+    document_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    document_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    document_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ComplianceGate(Base):
+    """A switch that must be on before something may go live. Only the cash settlement gate exists."""
+
+    __tablename__ = "compliance_gates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(40), unique=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    current_event_id: Mapped[int | None] = mapped_column(ForeignKey("ca_clearance_events.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 # Tests build the schema with create_all, so attach the same trigger DDL that production gets

@@ -562,8 +562,10 @@ INSERT_ONLY_FUNCTION = """
     END
     $$ LANGUAGE plpgsql
 """
-# Task 5B appends its insert-only tables here; triggers are attached to every entry.
-INSERT_ONLY_TABLES = ("settlement_snapshots", "settlement_events", "cash_receipt_corrections", "invoice_agent_events")
+# Triggers are attached to every entry.
+INSERT_ONLY_TABLES = (
+    "settlement_snapshots", "settlement_events", "cash_receipt_corrections", "invoice_agent_events", "ca_clearance_events",
+)
 
 
 def insert_only_trigger(table: str) -> tuple[str, str]:
@@ -643,11 +645,60 @@ SETTLEMENT = (
         old_amount NUMERIC(18,6), new_amount NUMERIC(18,6),
         reason TEXT,
         user_id INTEGER REFERENCES users(id),
+        batch_id VARCHAR(36),
         created_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
     "CREATE INDEX IF NOT EXISTS ix_invoice_agent_events_invoice ON invoice_agent_events (invoice_id)",
+    "ALTER TABLE invoice_agent_events ADD COLUMN IF NOT EXISTS batch_id VARCHAR(36)",
+    "CREATE INDEX IF NOT EXISTS ix_invoice_agent_events_batch ON invoice_agent_events (batch_id)",
+    """CREATE TABLE IF NOT EXISTS ca_clearance_events (
+        id SERIAL PRIMARY KEY,
+        gate_key VARCHAR(40) NOT NULL,
+        action VARCHAR(10) NOT NULL CHECK (action IN ('enabled', 'disabled')),
+        document_path VARCHAR(500), document_name VARCHAR(200), document_sha256 VARCHAR(64),
+        note TEXT, reason TEXT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT ck_ca_clearance_enable_has_letter CHECK (action <> 'enabled' OR document_path IS NOT NULL),
+        CONSTRAINT ck_ca_clearance_disable_has_reason CHECK (action <> 'disabled' OR reason IS NOT NULL))""",
+    """CREATE TABLE IF NOT EXISTS compliance_gates (
+        id SERIAL PRIMARY KEY,
+        key VARCHAR(40) NOT NULL UNIQUE,
+        enabled BOOLEAN NOT NULL DEFAULT false,
+        current_event_id INTEGER REFERENCES ca_clearance_events(id),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
+    "INSERT INTO compliance_gates (key, enabled) VALUES ('cash_settlement', false) ON CONFLICT (key) DO NOTHING",
     INSERT_ONLY_FUNCTION,
     *(stmt for table in INSERT_ONLY_TABLES for stmt in insert_only_trigger(table)),
 )
+
+# The in-house agent earns no commission by fixed rule. Older issued invoices of that agent get
+# 0% and Rs 0, with one insert-only event and one audit entry each. Touches only invoices whose
+# rate is still null, so running it again changes nothing.
+HOUSE_AGENT_COMMISSION_BACKFILL = """
+    WITH targets AS (
+        SELECT ci.id, ci.invoice_number, ci.agent_id
+        FROM client_invoices ci JOIN agents a ON a.id = ci.agent_id
+        WHERE a.is_house AND ci.invoice_number IS NOT NULL AND ci.agent_commission_rate IS NULL
+        FOR UPDATE OF ci
+    ), updated AS (
+        UPDATE client_invoices ci SET agent_commission_rate = 0, agent_commission_amount = 0
+        FROM targets t WHERE ci.id = t.id
+        RETURNING t.id, t.invoice_number, t.agent_id
+    ), events AS (
+        INSERT INTO invoice_agent_events (invoice_id, kind, new_agent_id, new_rate, new_amount, reason)
+        SELECT id, 'house_agent_zero', agent_id, 0, 0, 'Fixed rule: the in-house agent earns no commission.' FROM updated
+        RETURNING invoice_id
+    )
+    INSERT INTO audit_logs (actor_name, actor_role, action, entity_type, entity_id, detail)
+    SELECT 'System', 'SYSTEM', 'Recorded in-house agent commission', 'ClientInvoice', u.id,
+           u.invoice_number || ' Opti 0% = ₹0 (fixed rule)'
+    FROM updated u JOIN events e ON e.invoice_id = u.id
+"""
+
+
+def backfill_house_agent_commission(engine: Engine) -> int:
+    with engine.begin() as conn:
+        return conn.execute(text(HOUSE_AGENT_COMMISSION_BACKFILL)).rowcount
 
 
 def apply(engine: Engine) -> None:
@@ -662,6 +713,7 @@ def apply(engine: Engine) -> None:
         + PROJECT_MOU + SETTLEMENT,
     )
     _ensure_house_agent(engine)
+    backfill_house_agent_commission(engine)
     _ensure_group_co_cash_agent(engine)
     if settings.seed_service_catalogue:
         _seed_service_catalogue(engine)

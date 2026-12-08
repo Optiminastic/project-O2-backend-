@@ -46,6 +46,8 @@ DELETE_ORDER: tuple[str, ...] = (
     "settlement_events",
     "project_settlements",
     "settlement_snapshots",
+    "compliance_gates",
+    "ca_clearance_events",
     "cash_receipt_corrections",
     "invoice_agent_events",
     "agent_cash_handovers",
