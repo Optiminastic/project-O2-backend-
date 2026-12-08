@@ -49,6 +49,7 @@ from app.services.taxation import (
 from app.services.projects import billable_assignments, vendor_assignments
 from app.services.service_catalog import usable_services
 from app.services.audit import log_action
+from app.services.vendor_rates import apply_rates, assert_bill_commission_allowed
 from app.services.group_companies import assert_may_manage, assert_visible, sees_group_companies, visible_vendors
 from app.core.period import Period, month_period
 
@@ -119,6 +120,17 @@ def update_vendor(
     vendor = assert_visible(db.get(Vendor, vendor_id), user)
     assert_may_manage(user, vendor.is_group_company or bool(payload.is_group_company))
     changes = payload.model_dump(exclude_unset=True, exclude={"bank_accounts"})
+    share = changes.pop("bill_share_rate", vendor.bill_share_rate)
+    fee = changes.pop("cash_return_fee_rate", vendor.cash_return_fee_rate)
+    commission = changes.get("commission_rate")
+    if commission is None:
+        commission = vendor.commission_rate
+    rates_before = (vendor.bill_share_rate, vendor.cash_return_fee_rate)
+    apply_rates(vendor, share, fee, commission)
+    if rates_before != (vendor.bill_share_rate, vendor.cash_return_fee_rate):
+        detail = (f"{vendor.business_name} share {vendor.bill_share_rate}% keeps {vendor.cash_return_fee_rate}%"
+                  if vendor.in_cash_settlement else f"{vendor.business_name} left the cash settlement flow")
+        log_action(db, user, "Set vendor cash settlement rates", "Vendor", vendor.id, detail)
     pan_before = pan_check.vendor_pan(vendor)
     for k, v in changes.items():
         if v is None and k in REQUIRED_FIELDS:
@@ -334,6 +346,7 @@ def create_vendor_invoice(
     inv.net_payable = vendor_net_payable(inv.invoice_amount, inv.gst_amount, inv.tds_amount)
     # Optiminastic's commission is a share of the bill before GST, kept back from the payout.
     inv.commission_rate = vendor.commission_rate if payload.commission_rate is None else payload.commission_rate
+    assert_bill_commission_allowed(vendor, inv.commission_rate)
     inv.commission_amount = round(inv.invoice_amount * inv.commission_rate / 100, 2)
     if inv.commission_amount > inv.net_payable:
         raise HTTPException(400, "The commission is more than the vendor's net payable on this invoice.")

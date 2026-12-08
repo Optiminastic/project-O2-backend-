@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
@@ -29,6 +30,8 @@ from app.schemas.fields import (
 from app.services.identifiers import pan_of_gstin
 from app.services.taxation import DEFAULT_VENDOR_TDS_SECTION, TDS_SECTIONS
 
+
+SharePercent = Field(default=None, ge=0, le=100, max_digits=8, decimal_places=4)
 
 TdsSectionKey = Literal[tuple(TDS_SECTIONS)]  # type: ignore[valid-type]
 
@@ -118,6 +121,8 @@ class VendorUpdate(BaseModel):
     is_group_company: bool | None = None
     default_tds_section: TdsSectionKey | None = None
     commission_rate: Percent | None = None
+    bill_share_rate: Decimal | None = SharePercent
+    cash_return_fee_rate: Decimal | None = SharePercent
 
     @model_validator(mode="after")
     def _consistent(self):
@@ -156,6 +161,9 @@ class VendorOut(BaseModel):
     is_group_company: bool
     default_tds_section: str | None
     commission_rate: float = 0.0
+    bill_share_rate: float | None = None
+    cash_return_fee_rate: float | None = None
+    in_cash_settlement: bool = False
     services: list[VendorServiceOut] = []
     created_at: datetime
 
