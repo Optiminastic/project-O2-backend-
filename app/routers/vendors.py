@@ -9,6 +9,8 @@ from app.config import settings
 from app.routers.gst import purchase_gstin_problem
 from app.database import get_db
 from app.core.deps import get_current_user, require_roles
+from app.core.rbac import HISTORY_ROLES
+from app.models.cash import CASH_IN, CashEntry
 from app.models import (
     ProjectVendor,
     ProjectVendorService,
@@ -108,6 +110,17 @@ def create_vendor(
 @router.get("/{vendor_id}", response_model=VendorOut)
 def get_vendor(vendor_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return assert_visible(db.get(Vendor, vendor_id), user)
+
+
+@router.get("/{vendor_id}/cash-settlement-impact")
+def cash_settlement_impact(vendor_id: int, db: Session = Depends(get_db),
+                           user: User = Depends(require_roles(*HISTORY_ROLES))):
+    """How many of the vendor's cash receipts would need a gross correction if it joined the flow."""
+    assert_visible(db.get(Vendor, vendor_id), user)
+    count = (db.query(CashEntry.id)
+             .filter(CashEntry.vendor_id == vendor_id, CashEntry.direction == CASH_IN,
+                     CashEntry.voided_at.is_(None), CashEntry.gross_amount.is_(None)).count())
+    return {"older_receipts_to_correct": count}
 
 
 @router.patch("/{vendor_id}", response_model=VendorOut)
