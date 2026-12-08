@@ -2,7 +2,7 @@ from datetime import date, datetime
 
 from typing import Annotated
 
-from pydantic import AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from app.schemas.fields import (
     LongText,
@@ -240,7 +240,15 @@ class InvoiceOut(BaseModel):
     issued_by_id: int | None
     issued_at: datetime | None
     created_at: datetime
+    # Captured when the tax invoice is issued; None on a proforma and on invoices issued before capture existed.
+    agent_commission_rate: float | None = None
+    agent_commission_amount: float | None = None
     lines: list[InvoiceLineOut] = Field(validation_alias=AliasChoices("line_items", "lines"))
+
+    @computed_field
+    @property
+    def agent_rate_captured(self) -> bool:
+        return self.agent_commission_rate is not None
 
 
 class InvoiceDetail(InvoiceOut):

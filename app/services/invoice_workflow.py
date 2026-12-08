@@ -27,6 +27,7 @@ from app.models import (
 )
 from app.services import invoice_links
 from app.services.audit import log_action
+from app.services.invoice_agents import capture_at_issue
 from app.services.email import send_invoice_link_email
 from app.services.numbering import TAX_INVOICE_PREFIX, business_date, next_number
 
@@ -200,6 +201,7 @@ def issue(db: Session, invoice: ClientInvoice, user: User) -> LinkDelivery:
     invoice.issued_at = now
     invoice.is_locked = True
     invoice.locked_at = now
+    capture_at_issue(db, invoice, user)
     delivery = _deliver(db, invoice, InvoiceLinkPurpose.VIEW)
     log_action(
         db, user, "Issued tax invoice", ENTITY, invoice.id,

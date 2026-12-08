@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from app.database import SessionLocal
 from app.models import Agent, CashAgent, Vendor
-from tests.conftest import assignment_for
+from tests.conftest import assignment_for, auth_header, project_id_for
 
 
 def participating_vendor(db, n=0, share="99", fee="1.4"):
@@ -63,3 +63,27 @@ def run_while_locked(lock_fn, request_fn, then_fn, wait=0.5):
         return result["value"]
     finally:
         holder.close()
+
+
+def proforma(client, users, client_row, agent_id=None, taxable=100):
+    """A draft proforma. ``agent_id=None`` keeps the client's default agent (the in-house Opti)."""
+    body = {"project_id": project_id_for(client_row), "service_description": "Settlement test service",
+            "taxable_value": taxable}
+    if agent_id is not None:
+        body["agent_id"] = agent_id
+    res = client.post("/api/invoices", json=body, headers=auth_header(users["exec"]))
+    assert res.status_code == 201, res.text
+    return res.json()["id"]
+
+
+def issued_invoice(client, users, client_row, agent_id=None, taxable=100):
+    """Take a new proforma through send, client approval and issue; returns the invoice id."""
+    invoice_id = proforma(client, users, client_row, agent_id=agent_id, taxable=taxable)
+    sent = client.post(f"/api/invoices/{invoice_id}/send-to-client", headers=auth_header(users["coordinator"]))
+    assert sent.status_code == 200, sent.text
+    token = sent.json()["link_url"].rsplit("/", 1)[-1]
+    approved = client.post(f"/api/public/invoices/{token}/approve", json={"name": "R. Shah"})
+    assert approved.status_code == 200, approved.text
+    issued = client.post(f"/api/invoices/{invoice_id}/issue", headers=auth_header(users["manager"]))
+    assert issued.status_code == 200, issued.text
+    return invoice_id

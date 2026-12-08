@@ -301,7 +301,8 @@ def test_timeline_records_each_step(client, users, client_row):
     client.post(f"/api/invoices/{inv['id']}/issue", headers=auth_header(users["manager"]))
     timeline = client.get(f"/api/invoices/{inv['id']}/timeline", headers=auth_header(users["exec"])).json()
     actions = [e["action"] for e in timeline]
-    assert actions == ["Created proforma", "Sent proforma to client", "Client approved proforma", "Issued tax invoice"]
+    assert actions == ["Created proforma", "Sent proforma to client", "Client approved proforma",
+                       "Captured agent commission", "Issued tax invoice"]
     assert timeline[2]["actor_name"] == "R. Shah (client)"
 
 
