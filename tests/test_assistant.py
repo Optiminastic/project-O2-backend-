@@ -245,8 +245,33 @@ def test_attach_a_file_then_propose_attaching_it_to_a_vendor_bill(client, users,
 EXCLUDED_PREFIXES = ("/api/auth", "/api/public", "/api/admin", "/api/assistant")
 
 
+# Money-moving, history-changing and gate routes the assistant must never call, even with a confirm card:
+# voiding or correcting cash, handover writes, agent commission changes, the CA gate and settlement state changes.
+NEVER_A_TOOL = {
+    ("delete", "/api/cash/{entry_id}"),  # answers 405: cash is void-only
+    ("post", "/api/cash/{entry_id}/void"),
+    ("post", "/api/cash/{entry_id}/correct"),
+    ("post", "/api/invoices/agent-rate/batch/preview"),
+    ("post", "/api/invoices/agent-rate/batch/confirm"),
+    ("post", "/api/invoices/{invoice_id}/agent-rate/confirm"),
+    ("post", "/api/invoices/{invoice_id}/agent/change"),
+    ("post", "/api/projects/{project_id}/handovers"),
+    ("post", "/api/projects/{project_id}/handovers/{handover_id}/slip"),
+    ("get", "/api/projects/{project_id}/handovers/{handover_id}/slip"),
+    ("post", "/api/projects/{project_id}/handovers/{handover_id}/verify"),
+    ("post", "/api/projects/{project_id}/handovers/{handover_id}/void"),
+    ("post", "/api/compliance/cash-settlement/enable"),
+    ("post", "/api/compliance/cash-settlement/disable"),
+    ("get", "/api/compliance/cash-settlement/letters/{event_id}"),
+    ("post", "/api/projects/{project_id}/settlement/reconcile"),
+    ("post", "/api/projects/{project_id}/settlement/unreconcile"),
+    ("post", "/api/projects/{project_id}/settlement/finalize"),
+    ("post", "/api/projects/{project_id}/settlement/reopen"),
+}
+
+
 def test_every_o2_action_has_a_tool():
-    covered = {(t.method.lower(), "/api" + t.path) for t in TOOLS}
+    covered = {(t.method.lower(), "/api" + t.path) for t in TOOLS} | NEVER_A_TOOL
     missing = [
         f"{method.upper()} {path}"
         for path, ops in app.openapi()["paths"].items()

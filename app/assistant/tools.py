@@ -131,6 +131,7 @@ TOOLS: tuple[Tool, ...] = (
     _d("work_order_pdf", "/projects/{project_id}/vendors/{vendor_id}/work-order.pdf", "Download a vendor's work order PDF."),
     _d("vendor_bill_file", "/vendors/invoices/{invoice_id}/document", "Download a vendor's bill file."),
     _d("client_form16a_file", "/taxation/client-tds-certificates/{certificate_id}/file", "Download a client's Form 16A file."),
+    _d("project_mou_pdf", "/projects/{project_id}/mou.pdf", "Download a project's client MOU PDF."),
     _d("client_mou", "/clients/{client_id}/mou", "Download a client's signed MOU."),
     # ---- Phase 2 ----
     # More lookups
@@ -153,6 +154,14 @@ TOOLS: tuple[Tool, ...] = (
     _r("list_cash_entries", "/cash", "Cash received from vendors and cash paid out, through cash agents, against UPS codes; filter by direction IN or OUT and month."),
     _r("list_cash_ups_codes", "/cash/codes", "UPS codes cash can be recorded against (filter by vendor_id), with each one's amount and the cash it has carried each way."),
     _r("list_cash_agents", "/cash/agents", "Cash agents (name, phone, commission %), including the built-in Group Co agent at 0%."),
+    _r("vendor_cash_settlement_impact", "/vendors/{vendor_id}/cash-settlement-impact", "What putting a vendor in the cash settlement flow would change: its open bills, receipts and cash already recorded."),
+    _r("list_project_handovers", "/projects/{project_id}/handovers", "A project's cash handovers: agent to Group Co, vendor to agent, with state and slips."),
+    _r("project_settlement", "/projects/{project_id}/settlement", "A project's cash settlement view: expected against actual amounts, state and warnings."),
+    _r("list_settlement_versions", "/projects/{project_id}/settlement/versions", "The finalized settlement snapshots of a project, newest first."),
+    _r("get_settlement_version", "/projects/{project_id}/settlement/versions/{version}", "One finalized settlement snapshot of a project."),
+    _r("invoice_agent_events", "/invoices/{invoice_id}/agent-events", "The history of an invoice's agent and commission rate changes and confirmations."),
+    _r("cash_settlement_gate", "/compliance/cash-settlement", "Whether the CA clearance gate for cash settlement is on or off."),
+    _r("cash_settlement_gate_history", "/compliance/cash-settlement/history", "Every time the cash settlement gate was turned on or off, by whom and why."),
     _r("cash_overview", "/cash/overview", "Month by month: total invoice value (taxable and GST), cash received and cash paid out."),
     _r("list_agents", "/agents", "Sales agents."),
     _r("get_agent", "/agents/{agent_id}", "One sales agent."),
@@ -212,7 +221,7 @@ TOOLS: tuple[Tool, ...] = (
     _w("record_cash", "POST", "/cash", "Record cash received from a vendor (needs vendor_id and only that vendor's UPS codes), or cash paid out, through a cash agent (cash_agent_id), against UPS codes (divided equally). The cash on a UPS code cannot go past its amount.", "Record cash of {amount}"),
     _w("create_cash_agent", "POST", "/cash/agents", "Add a cash agent: name, phone and commission %.", "Add cash agent {name}"),
     _w("update_cash_agent", "PATCH", "/cash/agents/{agent_id}", "Change a cash agent's name, phone, commission % or active state. Group Co stays at 0% and active.", "Update cash agent {agent_id}"),
-    _w("delete_cash_entry", "DELETE", "/cash/{entry_id}", "Delete a cash entry recorded by mistake.", "Delete cash entry {entry_id}"),
+    _w("send_project_mou", "POST", "/projects/{project_id}/mou/send", "Email a project's client MOU to the client, copying its CC addresses.", "Email the MOU of project {project_id}"),
     # Agents
     _w("create_agent", "POST", "/agents", "Add a sales agent.", "Add agent {business_name}"),
     _w("update_agent", "PATCH", "/agents/{agent_id}", "Edit a sales agent.", "Update agent {agent_id}"),

@@ -120,7 +120,71 @@ Each client can carry one signed MOU (PDF, PNG, JPG or WebP, up to 10 MB), shown
 - The cash on a UPS code can never go past the code's amount (its agreed cost), each way: received and paid out are capped separately.
 - `GET /cash/codes?vendor_id=` lists one vendor's codes, each with its amount and the cash it has carried each way.
 - Cash outward entries made before cash agents keep their referral agent's name.
+- Cash entries are never deleted: `DELETE /cash/{id}` answers 405, and a mistake is voided (see Cash settlement).
 - Code: `app/routers/cash.py`, `app/services/cash_agents.py`, `app/models/cash.py`.
+
+## Cash settlement
+
+- Cash settlement follows the flowchart: the client pays gross, the vendor is paid, keeps its fee, hands the rest to the cash agent, and the cash agent keeps its cut and hands the commission-adjusted amount to Group Co.
+- The rules below apply only to vendors in the cash flow.
+  Every other vendor keeps the earlier behaviour exactly.
+- Amounts are `NUMERIC(18, 6)` and rates `NUMERIC(8, 4)`.
+  All settlement maths is in `Decimal`, with a match tolerance of 0.01.
+
+### In-app CA gate
+
+- The `compliance_gates` row `cash_settlement` is off by default.
+- Only the CEO turns it on (with the CA's letter uploaded) or off (with a reason).
+  There is no environment variable for it.
+- Every change is kept with who, when, why and the letter.
+- While it is off, the Settlement tab shows "Not cleared for live use. Pending CA review." and finalize is refused.
+- `GET /compliance/cash-settlement`, `POST /compliance/cash-settlement/enable`, `POST /compliance/cash-settlement/disable`, `GET /compliance/cash-settlement/history`, `GET /compliance/cash-settlement/letters/{event_id}`.
+
+### Roles
+
+- Finance Executive records cash and handovers.
+- Void, correct and confirm a historical commission rate: CEO, CFO and Finance Manager only.
+- Changing the agent on an issued invoice: CEO only.
+
+### Cash entries
+
+- Cash history is void-only.
+  `POST /cash/{entry_id}/void` (with a reason) keeps the entry and marks it void, so totals exclude it.
+- For a vendor in the flow, a receipt carries gross and the grossed-up fee, and cannot go past the code's gross cap.
+- A receipt that would overtake an older open receipt of the same vendor is refused until the older one is dealt with.
+- `POST /cash/{entry_id}/correct` fixes an older receipt by voiding it and recording the corrected one.
+- `GET /vendors/{vendor_id}/cash-settlement-impact` shows what putting a vendor in the flow would change.
+
+### Agent commission
+
+- The agent's commission rate is captured on the invoice when it is issued.
+- `POST /invoices/{invoice_id}/agent-rate/confirm` confirms a historical rate.
+- `POST /invoices/agent-rate/batch/preview` and `POST /invoices/agent-rate/batch/confirm` confirm many invoices at once.
+- `POST /invoices/{invoice_id}/agent/change` changes the agent (CEO only).
+- `GET /invoices/{invoice_id}/agent-events` lists every capture, confirmation and change.
+- Existing in-house agents are backfilled by the migration.
+
+### Handovers
+
+- `GET`, `POST /projects/{project_id}/handovers` list and record cash handed over (vendor to agent, agent to Group Co).
+- `POST .../handovers/{handover_id}/slip` and `GET .../slip` attach and download the slip.
+- `POST .../handovers/{handover_id}/verify` and `POST .../void` verify or void a handover.
+
+### Settlement
+
+- `GET /projects/{project_id}/settlement` gives expected against actual amounts per step and the project's state.
+- States move through `POST .../settlement/reconcile`, `unreconcile`, `finalize` and `reopen`.
+- Finalize writes a versioned, immutable snapshot.
+  `GET .../settlement/versions` and `GET .../settlement/versions/{version}` read them.
+- Reopening starts a new version and never edits an old snapshot.
+
+### History is never deleted
+
+- Cash entries, handovers, snapshots, gate events and agent events are insert-only tables.
+- Corrections void or append rows, and every write is audit-logged before commit.
+- Locks are taken in one order only: projects by id, then UPS code rows by id, then the entry row.
+- Code: `app/routers/cash.py`, `app/routers/handovers.py`, `app/routers/settlement.py`, `app/routers/compliance.py`, `app/routers/invoice_agents.py`, `app/services/cash_rules.py`, `app/services/handovers.py`, `app/services/settlement*.py`, `app/services/compliance_gate.py`.
+- Design: `docs/superpowers/specs/2026-12-08-cash-settlement-design.md`.
 
 ## Profit
 
@@ -156,6 +220,8 @@ Each client can carry one signed MOU (PDF, PNG, JPG or WebP, up to 10 MB), shown
 - Reads run at once.
   A write is saved as a pending action and runs only on confirm: once, for the user who asked, within 30 minutes.
 - A confirmed action calls O2's own API in process with the user's own token, so every permission check, validation rule and audit entry applies.
+- Cash settlement reads (settlement view, snapshots, handovers, agent events, gate status) are tools.
+  Void, correct, handover writes, agent changes, the CA gate and reconcile, finalize and reopen are never tools (`NEVER_A_TOOL` in `tests/test_assistant.py`).
 - Adding a tool is one line in `TOOLS`.
   Its input schema comes from the app's OpenAPI document.
   Paths under `/auth`, `/public` and `/admin` are never tools.
