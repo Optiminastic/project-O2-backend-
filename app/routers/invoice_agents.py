@@ -4,10 +4,11 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, require_roles
-from app.core.rbac import HISTORY_ROLES
+from app.core.rbac import AGENT_CHANGE_ROLES, HISTORY_ROLES
 from app.database import get_db
 from app.models import Agent, InvoiceAgentEvent, User
 from app.schemas.invoice_agent import (
+    AgentChange,
     AgentEventOut,
     BatchConfirmIn,
     BatchPreviewIn,
@@ -58,5 +59,13 @@ def agent_events(invoice_id: int, db: Session = Depends(get_db), _: User = Depen
 def confirm_rate(invoice_id: int, payload: RateConfirm, db: Session = Depends(get_db),
                  user: User = Depends(require_roles(*HISTORY_ROLES))):
     invoice_agents.confirm_historical_rate(db, invoice_id, payload.rate, payload.reason, user)
+    db.commit()
+    return agent_events(invoice_id, db, user)
+
+
+@router.post("/{invoice_id}/agent/change", response_model=list[AgentEventOut])
+def change_agent(invoice_id: int, payload: AgentChange, db: Session = Depends(get_db),
+                 user: User = Depends(require_roles(*AGENT_CHANGE_ROLES))):
+    invoice_agents.change_agent(db, invoice_id, payload.agent_id, payload.reason, user)
     db.commit()
     return agent_events(invoice_id, db, user)

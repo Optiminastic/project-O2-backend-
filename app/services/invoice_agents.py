@@ -12,7 +12,13 @@ from sqlalchemy.orm import Session
 
 from app.core.money import dec, pct, rate
 from app.models import Agent, ClientInvoice, InvoiceAgentEvent, InvoiceStatus, User
-from app.models.settlement import AGENT_EVENT_CAPTURED, AGENT_EVENT_HISTORICAL, SETTLEMENT_FINALIZED
+from app.models.settlement import (
+    AGENT_EVENT_CAPTURED,
+    AGENT_EVENT_CEO_CHANGE,
+    AGENT_EVENT_HISTORICAL,
+    SETTLEMENT_FINALIZED,
+)
+from app.services.agents import resolve_agent_id
 from app.services.audit import log_action
 from app.services.locks import FINALIZED_MESSAGE, assert_not_finalized, lock_projects, lock_rows, settlement_status
 
@@ -21,6 +27,7 @@ ALREADY_CAPTURED = "This invoice's agent rate is already captured. Use Change ag
 NOT_ISSUED = "Only an issued tax invoice has an agent commission."
 MAX_BATCH = 200
 ONE_AGENT = "A batch must be invoices of one agent."
+USE_CHANGE_AGENT = "Use Change agent to change the agent on an issued invoice."
 
 
 @dataclass(frozen=True)
@@ -123,3 +130,21 @@ def confirm_rates(db: Session, invoice_ids: list[int], agent_rate: Decimal, reas
 
 def confirm_historical_rate(db: Session, invoice_id: int, agent_rate: Decimal, reason: str, user: User) -> str:
     return confirm_rates(db, [invoice_id], agent_rate, reason, user)
+
+
+def change_agent(db: Session, invoice_id: int, new_agent_id: int, reason: str, user: User) -> ClientInvoice:
+    invoice = locked_issued_invoice(db, invoice_id)
+    new_agent = db.get(Agent, resolve_agent_id(db, new_agent_id))
+    old_agent = db.get(Agent, invoice.agent_id) if invoice.agent_id else None
+    old_rate, old_amount = invoice.agent_commission_rate, invoice.agent_commission_amount
+    new_rate = rate(new_agent.commission_rate)
+    invoice.agent_id = new_agent.id
+    new_amount = _set(invoice, new_rate)
+    db.add(InvoiceAgentEvent(invoice_id=invoice.id, kind=AGENT_EVENT_CEO_CHANGE,
+                             old_agent_id=old_agent.id if old_agent else None, new_agent_id=new_agent.id,
+                             old_rate=old_rate, new_rate=new_rate, old_amount=old_amount, new_amount=new_amount,
+                             reason=reason, user_id=user.id))
+    log_action(db, user, "Changed invoice agent", ENTITY, invoice.id,
+               f"{invoice.invoice_number} {old_agent.business_name if old_agent else '-'} {old_rate}% Rs {old_amount} -> "
+               f"{new_agent.business_name} {new_rate}% Rs {new_amount}: {reason}")
+    return invoice
