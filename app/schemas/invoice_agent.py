@@ -3,6 +3,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.services.invoice_agents import MAX_BATCH
+
 
 class Reasoned(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
@@ -41,7 +43,7 @@ class AgentEventOut(BaseModel):
 
 
 class BatchPreviewIn(BaseModel):
-    invoice_ids: list[int] = Field(min_length=1, max_length=200)
+    invoice_ids: list[int] = Field(min_length=1, max_length=MAX_BATCH)
     rate: Decimal = Field(ge=0, le=100, max_digits=8, decimal_places=4)
 
     @field_validator("invoice_ids")

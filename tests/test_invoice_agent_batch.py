@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from app.models import ClientInvoice, InvoiceAgentEvent
+from app.models.settlement import SETTLEMENT_FINALIZED, ProjectSettlement
 from tests.conftest import auth_header
 from tests.settlement_fixtures import issued_invoice, referral_agent
 
@@ -55,6 +56,7 @@ def test_a_batch_with_one_captured_invoice_changes_nothing(client, users, db, cl
                       json={"invoice_ids": ids + [captured], "rate": 4, "reason": "x"}, headers=auth_header(users["manager"]))
     assert res.status_code == 400
     assert "already captured" in res.json()["detail"]
+    assert db.get(ClientInvoice, captured).invoice_number in res.json()["detail"]
     db.expire_all()
     assert all(db.get(ClientInvoice, i).agent_commission_rate is None for i in ids)
     assert db.get(ClientInvoice, captured).agent_commission_rate == Decimal("9")
@@ -91,3 +93,34 @@ def test_single_confirm_route_still_resolves_next_to_batch_routes(client, users,
     assert res.status_code == 200, res.text
     event = db.query(InvoiceAgentEvent).filter_by(invoice_id=invoice_id, kind="historical_rate_confirmed").one()
     assert event.batch_id
+
+
+def _nothing_changed(db, ids):
+    db.expire_all()
+    assert all(db.get(ClientInvoice, i).agent_commission_rate is None for i in ids)
+    assert db.query(InvoiceAgentEvent).filter(InvoiceAgentEvent.kind == "historical_rate_confirmed").count() == 0
+
+
+def test_a_batch_in_a_finalized_project_is_refused_naming_the_invoice(client, users, db, client_row):
+    agent = referral_agent(db, rate=9.0)
+    ids = _three(client, users, db, client_row, agent)
+    db.add(ProjectSettlement(project_id=db.get(ClientInvoice, ids[1]).project_id, status=SETTLEMENT_FINALIZED))
+    db.commit()
+    res = client.post("/api/invoices/agent-rate/batch/confirm", json={"invoice_ids": ids, "rate": 4, "reason": "x"},
+                      headers=auth_header(users["manager"]))
+    assert res.status_code == 409
+    assert db.get(ClientInvoice, ids[0]).invoice_number in res.json()["detail"]
+    _nothing_changed(db, ids)
+
+
+def test_a_batch_with_a_not_issued_invoice_is_refused_naming_the_invoice(client, users, db, client_row):
+    agent = referral_agent(db, rate=9.0)
+    ids = _three(client, users, db, client_row, agent)
+    bad = db.get(ClientInvoice, ids[2])
+    bad.invoice_number = None
+    db.commit()
+    res = client.post("/api/invoices/agent-rate/batch/confirm", json={"invoice_ids": ids, "rate": 4, "reason": "x"},
+                      headers=auth_header(users["manager"]))
+    assert res.status_code == 400
+    assert res.json()["detail"].startswith(f"{ids[2]}: ")
+    _nothing_changed(db, ids)

@@ -108,7 +108,8 @@ def confirm_rates(db: Session, invoice_ids: list[int], agent_rate: Decimal, reas
     for inv in invoices:
         problem = _problem(db, inv)
         if problem:
-            raise HTTPException(409 if problem == FINALIZED_MESSAGE else 400, problem)
+            detail = problem if len(invoices) == 1 else f"{inv.invoice_number or inv.id}: {problem}"
+            raise HTTPException(409 if problem == FINALIZED_MESSAGE else 400, detail)
     batch_id = str(uuid.uuid4())
     agent = db.get(Agent, invoices[0].agent_id) if invoices[0].agent_id else None
     for inv in invoices:
