@@ -180,6 +180,8 @@ class VendorInvoice(Base, TimestampMixin):
     status: Mapped[InvoiceStatus] = mapped_column(SAEnum(InvoiceStatus), default=InvoiceStatus.PENDING)
 
     vendor: Mapped["Vendor"] = relationship(back_populates="invoices")
+    # Read by the settlement bill allocation; a bill with no lines belongs wholly to this project.
+    project: Mapped["Project | None"] = relationship()  # noqa: F821
     # What the bill charges against each assigned project service. Empty only on
     # bills recorded before vendors were assigned per service.
     lines: Mapped[list["VendorInvoiceLine"]] = relationship(

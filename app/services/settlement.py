@@ -70,6 +70,9 @@ class SettlementInputs:
     handovers: list[HandoverIn]
     output_gst: Decimal
     input_gst: Decimal
+    flags: list[str] = field(default_factory=list)
+    information: list[str] = field(default_factory=list)
+    bill_allocations: list[dict] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,8 @@ class Settlement:
     steps: list[Step]
     reconciliation: dict[str, Decimal]
     blockers: list[str]
+    information: list[str] = field(default_factory=list)
+    bill_allocations: list[dict] = field(default_factory=list)
 
 
 def _step(key, label, party, expected, actual, flagged=False, detail=None) -> Step:
@@ -108,7 +113,7 @@ def _base(actual: Decimal | None, expected: Decimal | None) -> Decimal:
 
 def compute(inputs: SettlementInputs) -> Settlement:
     steps: list[Step] = []
-    blockers: list[str] = []
+    blockers: list[str] = list(inputs.flags)
 
     invoiced = sum((i.taxable for i in inputs.invoices), ZERO)
     steps.append(_fact("invoiced", "Invoiced (taxable)", invoiced))
@@ -199,7 +204,8 @@ def compute(inputs: SettlementInputs) -> Settlement:
         "net_gst": inputs.output_gst - inputs.input_gst,
         "optiminastic_commission_on_payouts": sum((v.opti_commission for v in others), ZERO),
     }
-    return Settlement(steps=steps, reconciliation=reconciliation, blockers=blockers)
+    return Settlement(steps=steps, reconciliation=reconciliation, blockers=blockers,
+                      information=list(inputs.information), bill_allocations=list(inputs.bill_allocations))
 
 
 def _jsonable(value):

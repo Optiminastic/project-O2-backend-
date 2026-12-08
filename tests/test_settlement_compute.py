@@ -130,3 +130,14 @@ def test_to_json_is_plain_strings_with_the_formula_version():
     assert data["settlement"]["reconciliation"]["bank_receipts"] == "116"
     assert data["settlement"]["steps"][0]["status"] == "matched"
     json.dumps(data)  # nothing left that JSON cannot carry
+
+
+def test_flags_block_information_does_not_and_bill_allocations_pass_through():
+    rows = [{"bill_id": 7, "number": "VB-7", "source": "single_project_bill", "taxable": "100.00",
+             "gst": "18.00", "tds": "2.00", "problem": None}]
+    s = compute(_inputs(flags=["Bill VB-1 has no lines and no valid project."],
+                        information=["Bill VB-2 has no lines and no valid project."], bill_allocations=rows))
+    assert s.blockers[0] == "Bill VB-1 has no lines and no valid project."
+    assert "Bill VB-2 has no lines and no valid project." not in s.blockers
+    assert s.information == ["Bill VB-2 has no lines and no valid project."]
+    assert s.bill_allocations == rows
