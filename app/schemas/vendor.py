@@ -298,6 +298,10 @@ class VendorInvoiceOut(BaseModel):
     sgst: float | None
     igst: float | None
     vendor_gstin: str | None
+    # The vendor GST check: ok, warning or unavailable; empty when the bill has no GSTIN.
+    gst_check_status: str | None = None
+    gst_check_message: str | None = None
+    gst_checked_at: datetime | None = None
     tds_applicable: bool
     tds_section: str | None
     tds_rate: float

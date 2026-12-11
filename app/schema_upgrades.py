@@ -428,6 +428,17 @@ AGENT_EMAIL_AND_CLIENT_EMAILS = (
 )
 
 
+# Matches alembic revision b8d3f6a2c9e5 (the vendor GST check saved on each vendor invoice).
+VENDOR_GST_CHECK = (
+    """
+    ALTER TABLE vendor_invoices
+        ADD COLUMN IF NOT EXISTS gst_check_status VARCHAR(20),
+        ADD COLUMN IF NOT EXISTS gst_check_message TEXT,
+        ADD COLUMN IF NOT EXISTS gst_checked_at TIMESTAMPTZ
+    """,
+)
+
+
 def _run(engine: Engine, statements: tuple[str, ...]) -> None:
     # AUTOCOMMIT: ALTER TYPE ... ADD VALUE must not share a transaction with later statements.
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
@@ -734,7 +745,7 @@ def apply(engine: Engine) -> None:
         + PROJECT_INVOICING + FORMS_PER_SHEET + COMPANY_BANKS + DATA_UPGRADES + COORDINATOR_ROLE + MULTI_INVOICE_RECEIPTS
         + VENDOR_GROUP_AND_TDS + E_INVOICE + VENDOR_MSME + PROJECT_VENDOR_SERVICES + VENDOR_PAYOUTS
         + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH + CLIENT_DOCUMENTS + CLIENT_PROPOSAL_DROPPED + CASH_AGENTS + TDS_CHECKS
-        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES,
+        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES + VENDOR_GST_CHECK,
     )
     _ensure_house_agent(engine)
     backfill_house_agent_commission(engine)

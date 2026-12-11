@@ -38,7 +38,7 @@ from app.schemas.vendor import (
 from app.schemas.project import VendorAssignmentOut
 from app.schemas.misc import PayableLineOut, VendorPayableOut
 from app.assistant import llm
-from app.services import bill_reader, pan_check, storage
+from app.services import bill_reader, gst_compliance, pan_check, storage
 from app.services.vendor_payouts import bill_dues
 from app.services.taxation import (
     DEFAULT_VENDOR_TDS_SECTION,
@@ -367,6 +367,30 @@ def create_vendor_invoice(
     db.add(inv)
     db.flush()
     log_action(db, user, "Recorded vendor invoice", "VendorInvoice", inv.id, inv.invoice_number)
+    _check_gst(db, user, inv)
+    db.commit()
+    db.refresh(inv)
+    return inv
+
+
+def _check_gst(db: Session, user: User, inv: VendorInvoice) -> None:
+    """Check the vendor's GSTIN and returns for the bill. A warning only: never refuses the bill."""
+    result = gst_compliance.check_invoice(db, inv)
+    if result:
+        log_action(db, user, "Checked vendor GST compliance", "VendorInvoice", inv.id, result.status)
+
+
+@router.post("/invoices/{invoice_id}/gst-check", response_model=VendorInvoiceOut, tags=["vendor-invoices"])
+def recheck_vendor_invoice_gst(
+    invoice_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+):
+    """Check again that the vendor's GSTIN was active on the invoice date and its GSTR-1 and GSTR-3B are filed."""
+    inv = _bill(db, invoice_id, user)
+    if not (inv.vendor_gstin or "").strip():
+        raise HTTPException(400, "This invoice has no vendor GSTIN to check.")
+    _check_gst(db, user, inv)
     db.commit()
     db.refresh(inv)
     return inv

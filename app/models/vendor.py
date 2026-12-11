@@ -152,6 +152,11 @@ class VendorInvoice(Base, TimestampMixin):
     igst: Mapped[float | None] = mapped_column(Float, nullable=True)
     # The vendor's GSTIN when the bill was recorded. Without it the GST is not claimable as input credit.
     vendor_gstin: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    # The GST check on vendor_gstin (services/gst_compliance.py): ok, warning or unavailable,
+    # what it found, and when. Empty when the bill carries no GSTIN.
+    gst_check_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    gst_check_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    gst_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     tds_applicable: Mapped[bool] = mapped_column(Boolean, default=True)
     tds_section: Mapped[str | None] = mapped_column(String(30), nullable=True)

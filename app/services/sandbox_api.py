@@ -1,4 +1,4 @@
-"""Sandbox (https://sandbox.co.in), the Indian tax and KYC API the vendor PAN check uses.
+"""Sandbox (https://sandbox.co.in), the Indian tax and KYC API behind the vendor PAN and GST checks.
 
 Every call needs an access token from POST /authenticate (headers x-api-key and x-api-secret).
 The token lasts 24 hours and is sent raw, without "Bearer", in the authorization header
@@ -69,21 +69,22 @@ def forget_token() -> None:
         _token, _token_expires_at = None, 0.0
 
 
-def _post(path: str, payload: dict, token: str) -> httpx.Response:
+def _post(path: str, payload: dict, token: str, params: dict | None) -> httpx.Response:
     with httpx.Client(timeout=TIMEOUT_SECONDS, transport=_transport) as http:
         return http.post(
             f"{settings.sandbox_api_url.rstrip('/')}{path}",
             json=payload,
+            params=params,
             headers={"authorization": token, "x-api-key": settings.sandbox_api_key, "x-api-version": "1.0"},
         )
 
 
-def post(path: str, payload: dict) -> tuple[int, dict]:
+def post(path: str, payload: dict, params: dict | None = None) -> tuple[int, dict]:
     """POST to Sandbox with a valid token; the status code and the JSON body."""
     try:
-        resp = _post(path, payload, _access_token())
+        resp = _post(path, payload, _access_token(), params)
         if resp.status_code in AUTH_REFUSED:
-            resp = _post(path, payload, _access_token(renew=True))
+            resp = _post(path, payload, _access_token(renew=True), params)
         body = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
         raise SandboxError(f"Sandbox request to {path} failed: {type(exc).__name__}") from exc
