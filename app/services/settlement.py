@@ -12,11 +12,13 @@ from decimal import Decimal
 
 from app.core.money import StepStatus, pct, step_status
 
-FORMULA_VERSION = "2026-12-08.v5"
+FORMULA_VERSION = "2026-12-08.v6"
 ZERO = Decimal(0)
 # Every step key compute() can produce; reconcile notes are keyed by these.
 STEP_KEYS = frozenset({"invoiced", "bank_receipt", "paid_to_vendor", "vendor_keeps", "vendor_hands_over",
                        "cash_agent_keeps", "cash_received", "agent_commission", "handed_to_agent"})
+# Steps whose actual is never recorded (the flowchart's "-" actual): Not yet there is not a difference.
+DERIVED_STEPS = frozenset({"vendor_keeps", "agent_commission"})
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,8 @@ class SettlementInputs:
     handovers: list[HandoverIn]
     output_gst: Decimal
     input_gst: Decimal
+    # Every non-voided cash receipt on the project, any vendor: the physical cash (cash_rules.cash_received_on_project).
+    cash_on_project: Decimal
     flags: list[str] = field(default_factory=list)
     information: list[str] = field(default_factory=list)
     bill_allocations: list[dict] = field(default_factory=list)
@@ -170,7 +174,6 @@ def compute(inputs: SettlementInputs) -> Settlement:
             cash_expected = None
         steps.append(_step("cash_received", "Cash received", None, cash_expected, cash_actual))
     else:
-        cash_actual = ZERO
         steps.append(_step("cash_agent_keeps", "Cash agent keeps", None, None, None))
         steps.append(_step("cash_received", "Cash received", None, None, None))
 
@@ -202,9 +205,9 @@ def compute(inputs: SettlementInputs) -> Settlement:
         "paid_to_participating_vendors": paid_flow,
         "paid_to_other_vendors": paid_others,
         "bank_retained": received - paid_flow - paid_others,
-        "cash_received": cash_actual,
+        "cash_received": inputs.cash_on_project,
         "handed_to_agents": handed,
-        "cash_in_hand": cash_actual - handed,
+        "cash_in_hand": inputs.cash_on_project - handed,
         "vendor_tds_to_deposit": sum((v.tds for v in inputs.vendors), ZERO),
         "net_gst": inputs.output_gst - inputs.input_gst,
         "optiminastic_commission_on_payouts": sum((v.opti_commission for v in others), ZERO),

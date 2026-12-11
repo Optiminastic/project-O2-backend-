@@ -27,7 +27,8 @@ def _flowchart_receipt():
 
 def _inputs(**over):
     base = dict(invoices=[_invoice()], vendors=[_vendor()], receipts=[_flowchart_receipt()],
-                handovers=[HandoverIn(id=1, agent_id=AGENT_A, amount=D("104"))], output_gst=D("18"), input_gst=D("17.82"))
+                handovers=[HandoverIn(id=1, agent_id=AGENT_A, amount=D("104"))], output_gst=D("18"), input_gst=D("17.82"),
+                cash_on_project=D("113.01"))
     base.update(over)
     return SettlementInputs(**base)
 
@@ -55,7 +56,8 @@ def test_reconciliation_lines():
     assert r["paid_to_participating_vendors"] == D("114.84")
     assert r["paid_to_other_vendors"] == D("0")
     assert r["bank_retained"] == D("1.16")
-    assert r["cash_in_hand"] == D("113.0057755200") - D("104")
+    assert r["cash_received"] == D("113.01")
+    assert r["cash_in_hand"] == D("113.01") - D("104")
     assert r["vendor_tds_to_deposit"] == D("1.98")
     assert r["net_gst"] == D("0.18")
 
@@ -125,7 +127,7 @@ def test_to_json_is_plain_strings_with_the_formula_version():
 
     inputs = _inputs()
     data = to_json(compute(inputs), inputs)
-    assert data["formula_version"] == "2026-12-08.v5"
+    assert data["formula_version"] == "2026-12-08.v6"
     assert data["settlement"]["reconciliation"]["bank_receipts"] == "116.00"
     assert data["settlement"]["steps"][2]["expected"] == "114.84"
     assert data["settlement"]["steps"][0]["status"] == "matched"
@@ -164,3 +166,19 @@ def test_bill_allocation_rows_are_written_as_decimal_text():
     out = to_json(compute(_inputs(bill_allocations=rows)), _inputs(bill_allocations=rows))
     (row,) = out["settlement"]["bill_allocations"]
     assert (row["taxable"], row["gst"], row["tds"]) == ("60.00", "10.80", "0.00")
+
+
+def test_reconciliation_cash_counts_every_receipt_while_steps_stay_flow_only():
+    s = compute(_inputs(cash_on_project=D("613.01")))
+    assert _step(s, "cash_received").actual == D("113.0057755200")
+    assert s.reconciliation["cash_received"] == D("613.01")
+    assert s.reconciliation["cash_in_hand"] == D("509.01")
+
+
+def test_not_yet_steps_with_an_expected_value_need_a_note():
+    from app.services.settlement_state import _unexplained
+    s = compute(_inputs(receipts=[], handovers=[], cash_on_project=D("0")))
+    assert _unexplained(s, {}) == ["Vendor hands to cash agent (Vendor 1)", "Cash handed to agent (Agent 10)"]
+    notes = {"vendor_hands_over:Vendor 1": "Cash due Monday", "handed_to_agent:Agent 10": "After cash arrives"}
+    assert _unexplained(s, notes) == []
+    assert _unexplained(compute(_inputs()), {}) == []

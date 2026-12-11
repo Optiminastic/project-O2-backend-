@@ -15,8 +15,9 @@ from app.schemas.settlement import SettlementView
 from app.services import compliance_gate
 from app.services.audit import log_action
 from app.services.locks import lock_projects, lock_rows
-from app.services.settlement import Settlement, compute, to_json
+from app.services.settlement import DERIVED_STEPS, Settlement, Step, compute, to_json
 from app.services.settlement_loader import load_inputs
+from app.services.settlement_privacy import mask_settlement
 
 NOT_CLEARED = "This flow is not cleared by the CA yet. A settlement cannot be finalized."
 ENTITY = "Project"
@@ -69,10 +70,18 @@ def _refuse_blockers(blockers: list[str]) -> None:
         raise HTTPException(400, "Resolve first: " + " ".join(blockers))
 
 
+def _is_difference(step: Step) -> bool:
+    """Short, over, or expected with nothing recorded yet. A step with no expected value, or one that never
+    records an actual, is not a difference."""
+    if step.status in (StepStatus.SHORT, StepStatus.OVER):
+        return True
+    return step.status == StepStatus.NOT_YET and step.expected is not None and step.key not in DERIVED_STEPS
+
+
 def _unexplained(result: Settlement, notes: dict[str, str]) -> list[str]:
-    """Short or over steps without a note, named for the user."""
+    """Differences without a note, named for the user."""
     return [f"{s.label} ({s.party})" if s.party else s.label for s in result.steps
-            if s.status in (StepStatus.SHORT, StepStatus.OVER) and note_key(s.key, s.party) not in notes]
+            if _is_difference(s) and note_key(s.key, s.party) not in notes]
 
 
 def _reconciled_notes(db: Session, project_id: int) -> dict[str, str]:
@@ -87,7 +96,8 @@ def reconcile(db: Session, project_id: int, user: User, notes: dict[str, str] | 
     row = _row(db, project_id)
     _expect(row, SETTLEMENT_DRAFT)
     result = compute(load_inputs(db, project_id))
-    _refuse_blockers(result.blockers)
+    shown = {"bill_allocations": result.bill_allocations, "blockers": result.blockers}
+    _refuse_blockers(mask_settlement(db, shown, user)["blockers"])
     notes = {k: v.strip() for k, v in (notes or {}).items() if v and v.strip()}
     unexplained = _unexplained(result, notes)
     if unexplained:
@@ -156,8 +166,9 @@ def changed_steps(live: dict, frozen: dict) -> list[str]:
                   if any((a.get(k) or {}).get(f) != (b.get(k) or {}).get(f) for f in ("expected", "actual")))
 
 
-def view(db: Session, project_id: int) -> SettlementView:
-    """The live settlement, or the snapshot in force while Finalized, with what changed since."""
+def view(db: Session, project_id: int, user: User) -> SettlementView:
+    """The live settlement, or the snapshot in force while Finalized, with what changed since, as ``user``
+    may see it."""
     _project(db, project_id)
     row = db.query(ProjectSettlement).filter_by(project_id=project_id).one_or_none()
     inputs = load_inputs(db, project_id)
@@ -165,5 +176,5 @@ def view(db: Session, project_id: int) -> SettlementView:
     snap = db.get(SettlementSnapshot, row.current_snapshot_id) if row and row.current_snapshot_id else None
     return SettlementView(project_id=project_id, status=row.status if row else SETTLEMENT_DRAFT,
                           cleared=compliance_gate.is_cleared(db), current_version=snap.version if snap else None,
-                          settlement=(snap.snapshot if snap else live)["settlement"],
+                          settlement=mask_settlement(db, (snap.snapshot if snap else live)["settlement"], user),
                           changed_since_finalized=changed_steps(live, snap.snapshot) if snap else [])

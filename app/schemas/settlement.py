@@ -9,7 +9,7 @@ MAX_NOTE_LENGTH = 2000
 
 
 class ReconcileIn(BaseModel):
-    """Notes keyed "{key}:{party}" (party empty for project-wide steps), one per short or over step."""
+    """Notes keyed "{key}:{party}" (party empty for project-wide steps), one per difference (short, over, or not yet with an expected value)."""
 
     notes: dict[str, Annotated[str, Field(max_length=MAX_NOTE_LENGTH)]] | None = Field(default=None, max_length=200)
 

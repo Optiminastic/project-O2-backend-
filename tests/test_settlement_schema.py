@@ -95,3 +95,17 @@ def test_clearance_events_are_insert_only(db, users):
         db.execute(text("UPDATE ca_clearance_events SET note = 'x' WHERE id = :id"), {"id": e.id})
         db.commit()
     db.rollback()
+
+
+def test_insert_only_triggers_are_replaced_in_place_and_idempotent(db, snapshot):
+    from app.schema_upgrades import INSERT_ONLY_TABLES, insert_only_trigger
+    statements = [stmt for table in INSERT_ONLY_TABLES for stmt in insert_only_trigger(table)]
+    assert statements and all(stmt.startswith("CREATE OR REPLACE TRIGGER") for stmt in statements)
+    for _ in range(2):
+        for stmt in statements:
+            db.execute(text(stmt))
+    db.commit()
+    with pytest.raises((InternalError, ProgrammingError), match="insert-only"):
+        db.execute(text("UPDATE settlement_snapshots SET content_hash = 'y' WHERE id = :id"), {"id": snapshot.id})
+        db.commit()
+    db.rollback()

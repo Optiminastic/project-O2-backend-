@@ -380,3 +380,142 @@ def test_reopen_needs_a_reason(client, users, db, client_row, cleared):
 
 def test_unknown_project_is_404(client, users):
     assert client.get("/api/projects/99999/settlement", headers=auth_header(users["exec"])).status_code == 404
+
+
+def test_a_lineless_bill_payout_to_a_vendor_outside_the_flow_counts_as_paid_to_other_vendors(client, users, db, client_row):
+    from app.models import ApprovalStatus, PaymentApproval
+    from tests.settlement_fixtures import lineless_bill
+    project_id = full_flow_project(client, users, db, client_row)
+    v = assigned_vendor(db, project_id, n=20)
+    bill_id = lineless_bill(db, v, project_id, taxable=50.0, gst=9.0, tds=1.0)
+    _paid_payout(db, v, bill_id, 30)
+    db.add(PaymentApproval(payee_name=v.business_name, amount=20, vendor_id=v.id, vendor_invoice_id=bill_id,
+                           status=ApprovalStatus.PAYMENT_RELEASED))
+    db.add(PaymentApproval(payee_name=v.business_name, amount=7, vendor_id=v.id, vendor_invoice_id=bill_id,
+                           status=ApprovalStatus.PAYMENT_READY))
+    db.commit()
+    s = client.get(f"/api/projects/{project_id}/settlement", headers=auth_header(users["exec"])).json()["settlement"]
+    assert s["reconciliation"]["paid_to_other_vendors"] == "50.00"
+    assert s["reconciliation"]["bank_retained"] == "-48.84"  # 116 - 114.84 - 50
+    assert not s["blockers"]
+
+
+def test_a_lineless_bill_payout_to_a_participating_vendor_is_unlinked(client, users, db, client_row):
+    from app.models import Vendor
+    from tests.settlement_fixtures import lineless_bill
+    project_id = full_flow_project(client, users, db, client_row)
+    v = db.query(Vendor).filter_by(business_name="Flow Vendor 0").one()
+    bill_id = lineless_bill(db, v, project_id, taxable=40.0, gst=7.2, tds=0.4)
+    approval_id = _paid_payout(db, v, bill_id, 40)
+    s = client.get(f"/api/projects/{project_id}/settlement", headers=auth_header(users["exec"])).json()["settlement"]
+    assert UNLINKED.format(approval_id) in s["blockers"]
+    assert s["reconciliation"]["paid_to_participating_vendors"] == "114.84"
+    assert _post(client, users["manager"], project_id, "reconcile").status_code == 400
+
+
+def _void_handovers(db, project_id):
+    from datetime import datetime, timezone
+    from app.models import AgentCashHandover
+    for h in db.query(AgentCashHandover).filter_by(project_id=project_id):
+        h.voided_at = datetime.now(timezone.utc)
+        h.void_reason = "test"
+    db.commit()
+
+
+def test_a_not_yet_step_needs_a_note_at_reconcile(client, users, db, client_row):
+    project_id = full_flow_project(client, users, db, client_row)
+    _void_handovers(db, project_id)
+    res = _post(client, users["manager"], project_id, "reconcile")
+    assert res.status_code == 400 and "Cash handed to agent (Agent A)" in res.json()["detail"]
+    assert "Vendor keeps" not in res.json()["detail"] and "Agent commission" not in res.json()["detail"]
+    notes = {"handed_to_agent:Agent A": "Agent collects next week"}
+    assert _post(client, users["manager"], project_id, "reconcile", {"notes": notes}).status_code == 200
+
+
+def test_a_not_yet_step_after_reconcile_blocks_finalize(client, users, db, client_row, cleared):
+    project_id = full_flow_project(client, users, db, client_row)
+    assert _post(client, users["manager"], project_id, "reconcile").status_code == 200
+    _void_handovers(db, project_id)
+    res = _post(client, users["cfo"], project_id, "finalize")
+    assert res.status_code == 400
+    assert res.json()["detail"].startswith("A difference appeared after Reconcile with no note: Cash handed to agent")
+
+
+def _group_bill_problem(db, client_row, project_id):
+    """A group company vendor on the project with a mismatched bill, so it blocks Reconcile."""
+    from tests.settlement_fixtures import bill_with_lines, code_for, plain_vendor
+    v = plain_vendor(db, n=30)
+    v.is_group_company = True
+    db.commit()
+    bill_id = bill_with_lines(db, v, [(code_for(v, client_row, project_id=project_id), 60.0)], taxable=100.0)
+    return bill_id, f"VB-{bill_id}"
+
+
+RESTRICTED = "A restricted bill needs reconciliation."
+
+
+def test_group_company_bills_are_masked_for_roles_that_cannot_see_them(client, users, db, client_row):
+    project_id = full_flow_project(client, users, db, client_row)
+    bill_id, number = _group_bill_problem(db, client_row, project_id)
+    url = f"/api/projects/{project_id}/settlement"
+    cfo = client.get(url, headers=auth_header(users["cfo"])).json()["settlement"]
+    assert bill_id in [r["bill_id"] for r in cfo["bill_allocations"]]
+    assert any(number in b for b in cfo["blockers"])
+    fm = client.get(url, headers=auth_header(users["manager"])).json()["settlement"]
+    assert bill_id not in [r["bill_id"] for r in fm["bill_allocations"]]
+    assert len(fm["bill_allocations"]) == len(cfo["bill_allocations"]) - 1
+    assert not any(number in b for b in fm["blockers"]) and RESTRICTED in fm["blockers"]
+    res = _post(client, users["manager"], project_id, "reconcile")
+    assert res.status_code == 400 and number not in res.json()["detail"] and RESTRICTED in res.json()["detail"]
+
+
+def test_group_company_payouts_and_information_are_masked(client, users, db, client_row):
+    from tests.settlement_fixtures import bill_with_lines, code_for, plain_vendor
+    project_id = full_flow_project(client, users, db, client_row)
+    other_project = plain_project(db, client_row)
+    v = plain_vendor(db, n=31)
+    v.is_group_company = True
+    db.commit()
+    bill_id = bill_with_lines(db, v, [(code_for(v, client_row, project_id=other_project), 50.0)], taxable=50.0)
+    approval_id = _paid_payout(db, v, bill_id, 50)
+    url = f"/api/projects/{other_project}/settlement"
+    cfo = client.get(url, headers=auth_header(users["cfo"])).json()["settlement"]
+    assert UNLINKED.format(approval_id) in cfo["information"]
+    fm = client.get(url, headers=auth_header(users["manager"])).json()["settlement"]
+    assert fm["information"] == [RESTRICTED] and not fm["bill_allocations"]
+
+
+def test_snapshot_versions_mask_group_company_bills_but_store_them(client, users, db, client_row, cleared):
+    from tests.settlement_fixtures import code_for, plain_vendor, release_payout
+    project_id = full_flow_project(client, users, db, client_row)
+    v = plain_vendor(db, n=32)
+    v.is_group_company = True
+    db.commit()
+    release_payout(db, v, code_for(v, client_row, agreed_cost=500), 300)
+    assert _post(client, users["manager"], project_id, "reconcile").status_code == 200
+    assert _post(client, users["cfo"], project_id, "finalize").status_code == 200
+    snap = db.query(SettlementSnapshot).filter_by(project_id=project_id).one()
+    assert len(snap.snapshot["settlement"]["bill_allocations"]) == 2
+    url = f"/api/projects/{project_id}/settlement/versions/1"
+    assert len(client.get(url, headers=auth_header(users["cfo"])).json()["settlement"]["bill_allocations"]) == 2
+    fm = client.get(url, headers=auth_header(users["manager"])).json()
+    assert len(fm["settlement"]["bill_allocations"]) == 1 and fm["hash_valid"] is True
+    live = client.get(f"/api/projects/{project_id}/settlement", headers=auth_header(users["manager"])).json()
+    assert len(live["settlement"]["bill_allocations"]) == 1
+
+
+def test_cash_in_hand_counts_every_receipt_on_the_project(client, users, db, client_row):
+    from app.services.numbering import business_date
+    from tests.settlement_fixtures import cash_agent, code_for, plain_vendor
+    project_id = full_flow_project(client, users, db, client_row)
+    v = plain_vendor(db, n=40)
+    code = code_for(v, client_row, agreed_cost=10_000)
+    receipt = {"direction": "IN", "entry_date": str(business_date()), "amount": 500, "assignment_ids": [code],
+               "cash_agent_id": cash_agent(db, rate=2.0, name="Other Carrier").id, "vendor_id": v.id}
+    assert client.post("/api/cash", json=receipt, headers=auth_header(users["manager"])).status_code == 201
+    s = client.get(f"/api/projects/{project_id}/settlement", headers=auth_header(users["exec"])).json()["settlement"]
+    keyed = {(st["key"], st["party"]): st for st in s["steps"]}
+    assert keyed[("cash_received", None)]["actual"] == "113.01"  # step 8 stays flow-only
+    assert s["reconciliation"]["cash_received"] == "613.01"
+    assert s["reconciliation"]["handed_to_agents"] == "104.00"
+    assert s["reconciliation"]["cash_in_hand"] == "509.01"

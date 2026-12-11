@@ -568,10 +568,10 @@ INSERT_ONLY_TABLES = (
 )
 
 
-def insert_only_trigger(table: str) -> tuple[str, str]:
+def insert_only_trigger(table: str) -> tuple[str, ...]:
+    # One statement (PostgreSQL 14+), so there is never a moment at startup when the table has no trigger.
     return (
-        f"DROP TRIGGER IF EXISTS {table}_insert_only ON {table}",
-        f"CREATE TRIGGER {table}_insert_only BEFORE UPDATE OR DELETE ON {table} "
+        f"CREATE OR REPLACE TRIGGER {table}_insert_only BEFORE UPDATE OR DELETE ON {table} "
         "FOR EACH ROW EXECUTE FUNCTION o2_insert_only()",
     )
 
