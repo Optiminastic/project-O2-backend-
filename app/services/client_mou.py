@@ -2,12 +2,13 @@
 
 The wording is Optiminastic's standard client MOU. The client's details come
 from the client record, ours from the settings, and Annexure 1 (the scope)
-from the project. Nothing is sent automatically: the team downloads or emails
-it from the project page.
+from the project. It is emailed to the client once when the project is created,
+and the team can download or resend it from the project page.
 """
 
 import io
 import re
+from enum import Enum
 from xml.sax.saxutils import escape
 
 from fastapi import HTTPException, status
@@ -19,7 +20,7 @@ from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Space
 from app.config import settings
 from app.models import Client, Project
 from app.services.agent_mou import MARGIN, require_company_name
-from app.services.email import send_email
+from app.services.email import send_email, smtp_configured
 from app.services.numbering import business_date
 from app.services.work_order import pdf_money
 
@@ -218,8 +219,16 @@ def mou_recipients(project: Project) -> tuple[str, list[str]]:
     return client.email, [e for e in (client.cc_emails or "").split(",") if e]
 
 
-def send_client_mou_email(project: Project, pdf: bytes) -> bool:
-    """Email the MOU to the client. True only if it actually went out."""
+class MouDelivery(str, Enum):
+    """What happened to an MOU email."""
+
+    SENT = "sent"
+    NOT_SET_UP = "not_set_up"  # no SMTP settings, so nothing was tried
+    FAILED = "failed"  # SMTP is set up but the send failed
+
+
+def send_client_mou_email(project: Project, pdf: bytes) -> MouDelivery:
+    """Email the MOU to the client, and say whether it went out, email is not set up, or sending failed."""
     client = require_mou_client(project)
     to_email, cc = mou_recipients(project)
     sender = require_company_name()
@@ -239,7 +248,11 @@ def send_client_mou_email(project: Project, pdf: bytes) -> bool:
   <p>Please find the MOU for <strong>{e(project.title)}</strong> attached. Please review it, sign it and send the signed copy back to {e(settings.company_signatory_email)}.</p>
   <p>{e(settings.company_signatory_name)}<br>{e(settings.company_signatory_designation)}<br>{e(sender)}</p>
 </div>"""
-    return send_email(
+    sent = send_email(
         to_email=to_email, subject=subject, text=text, html=html, cc=cc,
         attachments=[(mou_filename(project), pdf, "application/pdf")],
     )
+    if sent:
+        return MouDelivery.SENT
+    # send_email reports both cases as False; tell them apart for the user and the audit trail.
+    return MouDelivery.FAILED if smtp_configured() else MouDelivery.NOT_SET_UP

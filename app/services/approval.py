@@ -4,7 +4,8 @@
 * Rs 10 lakh and over: the Head of Finance, then the CFO, then the CEO.
 
 Stages go strictly in order, each only by its role, and one person signs at most one
-stage of a payout. Each sign-off is an insert-only ``PayoutStageApproval`` row plus an
+stage of a payout. Whoever raised the payout cannot sign its Head of Finance stage
+(maker-checker). Each sign-off is an insert-only ``PayoutStageApproval`` row plus an
 ``ApprovalAction`` and an audit entry. Rejection at any stage sends the payout back to be
 resubmitted, which starts a new round from the first stage. After the last stage the payout
 is Payment Ready, exactly as after the single CEO sign-off it replaces.
@@ -161,6 +162,12 @@ def _current_stage(approval: PaymentApproval) -> tuple[Stage, tuple[str, ...]]:
 def _assert_may_sign(approval: PaymentApproval, stage: Stage, plan: tuple[str, ...], user: User) -> None:
     if user.role != stage.role:
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"This payout is waiting for the {stage.label}")
+    if stage.key == STAGE_HEAD_OF_FINANCE and approval.requested_by_id is not None \
+            and approval.requested_by_id == user.id:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "You raised this payout, so a different Head of Finance must approve it (maker-checker).",
+        )
     signed = _signoffs(approval)
     earlier = plan[: plan.index(stage.key)]
     if any(key not in signed for key in earlier):

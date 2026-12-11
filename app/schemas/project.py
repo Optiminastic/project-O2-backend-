@@ -225,6 +225,8 @@ class MouSent(BaseModel):
     to_email: str
     cc: list[str]
     emailed: bool
+    # Not emailed because sending failed, though email is set up (false when email is not set up).
+    failed: bool = False
 
 
 class WorkOrderSent(BaseModel):

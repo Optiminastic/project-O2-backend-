@@ -24,7 +24,9 @@ from app.schemas.project import (
 )
 from app.services import projects as rules
 from app.services.audit import log_action
-from app.services.client_mou import mou_filename, mou_recipients, render_client_mou_pdf, send_client_mou_email
+from app.services.client_mou import (
+    MouDelivery, mou_filename, mou_recipients, render_client_mou_pdf, send_client_mou_email,
+)
 from app.services.group_companies import RESTRICTED_NAME, assert_may_manage, masked_name, sees_group_companies
 from app.services.service_catalog import usable_services
 from app.services.email import send_work_order_email
@@ -183,38 +185,82 @@ def create_project(
     return detail
 
 
+# The audit entry for each outcome of an MOU email.
+MOU_AUDIT_ACTIONS = {
+    MouDelivery.SENT: "Emailed client MOU",
+    MouDelivery.NOT_SET_UP: "Client MOU email not sent (email not set up)",
+    MouDelivery.FAILED: "Client MOU email failed to send",
+}
+# What the user is told on create when the MOU did not go out.
+MOU_CREATE_NOTES = {
+    MouDelivery.NOT_SET_UP: (
+        "The project is saved, but its MOU was not emailed because email is not set up. Send it from the project page."
+    ),
+    MouDelivery.FAILED: (
+        "The project is saved, but sending its MOU email failed. Try sending it again from the project page."
+    ),
+}
+MOU_SENT_NOT_RECORDED_NOTE = (
+    "The project is saved and its MOU was emailed to the client, but the time it was sent could not be recorded."
+)
+
+
 def _send_mou_on_create(db: Session, project: Project, user: User) -> str | None:
     """Email the client its MOU for a project just created. A failure never undoes the project.
 
-    Returns a note for the user when the MOU did not go out, else None.
+    Returns a note for the user when the MOU did not go out (or went out but was not recorded), else None.
     """
     try:
-        sent = _email_mou(db, project, user)
+        delivery, to_email, _ = _deliver_mou(project)
     except Exception as exc:  # noqa: BLE001 - the project is saved; report, do not fail the request
-        db.rollback()
         reason = exc.detail if isinstance(exc, HTTPException) else "the email could not be sent"
         if not isinstance(exc, HTTPException):
             logger.exception("Client MOU email failed for project %s", project.id)
+        _audit_mou_not_sent(db, project, user, reason)
+        return f"The project is saved, but its MOU was not sent: {reason} Send it from the project page."
+    try:
+        _record_mou(db, project, user, delivery, to_email)
+    except Exception:  # noqa: BLE001 - the email's outcome stands even if saving its record fails
+        db.rollback()
+        logger.exception("Recording the client MOU email failed for project %s", project.id)
+        if delivery == MouDelivery.SENT:
+            return MOU_SENT_NOT_RECORDED_NOTE
+    return MOU_CREATE_NOTES.get(delivery)
+
+
+def _audit_mou_not_sent(db: Session, project: Project, user: User, reason: str) -> None:
+    """Audit an MOU that could not be sent on create. Best effort: never fails the request."""
+    try:
+        db.rollback()
         log_action(db, user, "Client MOU not sent on project creation", "Project", project.id,
                    f"{project.code}: {reason}")
         db.commit()
-        return f"The project is saved, but its MOU was not sent: {reason} Send it from the project page."
-    if not sent.emailed:
-        return "The project is saved, but its MOU was not emailed because email is not set up. Send it from the project page."
-    return None
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.exception("Auditing the unsent client MOU failed for project %s", project.id)
+
+
+def _deliver_mou(project: Project) -> tuple[MouDelivery, str, list[str]]:
+    """Render the project's MOU and email it to the client and its CC list. Writes nothing."""
+    pdf = render_client_mou_pdf(project)
+    to_email, cc = mou_recipients(project)
+    return send_client_mou_email(project, pdf), to_email, cc
+
+
+def _record_mou(db: Session, project: Project, user: User, delivery: MouDelivery, to_email: str) -> None:
+    """Record when the MOU went out, and audit what happened. Commits."""
+    if delivery == MouDelivery.SENT:
+        project.mou_sent_at = utcnow()
+    log_action(db, user, MOU_AUDIT_ACTIONS[delivery], "Project", project.id, f"{project.code} to {to_email}")
+    db.commit()
 
 
 def _email_mou(db: Session, project: Project, user: User) -> MouSent:
     """Email the project's MOU to the client and its CC list, record when, and audit it. Commits."""
-    pdf = render_client_mou_pdf(project)
-    to_email, cc = mou_recipients(project)
-    emailed = send_client_mou_email(project, pdf)
-    if emailed:
-        project.mou_sent_at = utcnow()
-    action = "Emailed client MOU" if emailed else "Client MOU email not sent (email not set up)"
-    log_action(db, user, action, "Project", project.id, f"{project.code} to {to_email}")
-    db.commit()
-    return MouSent(to_email=to_email, cc=cc, emailed=emailed)
+    delivery, to_email, cc = _deliver_mou(project)
+    _record_mou(db, project, user, delivery, to_email)
+    return MouSent(to_email=to_email, cc=cc, emailed=delivery == MouDelivery.SENT,
+                   failed=delivery == MouDelivery.FAILED)
 
 
 @router.get("/{project_id}", response_model=ProjectDetail)
@@ -251,10 +297,11 @@ def update_project(
     if "code" in changes:
         rules.assert_code_free(db, changes["code"], exclude_id=project.id)
     rules.assert_dates(changes.get("start_date", project.start_date), changes.get("end_date", project.end_date))
-    if "budget" in changes or "contract_value" in changes:
-        rules.assert_budget_within_contract(
-            changes.get("budget", project.budget), changes.get("contract_value", project.contract_value)
-        )
+    budget = changes.get("budget", project.budget)
+    contract_value = changes.get("contract_value", project.contract_value)
+    # Checked only on a real change, so a project already over budget can still have its name or dates edited.
+    if rules.money_changed(budget, project.budget) or rules.money_changed(contract_value, project.contract_value):
+        rules.assert_budget_within_contract(budget, contract_value)
 
     for field, value in changes.items():
         setattr(project, field, value)

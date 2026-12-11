@@ -7,9 +7,10 @@ registers stay complete, because GST and TDS returns must include every bill.
 """
 
 from fastapi import HTTPException, status
+from sqlalchemy import and_, not_, or_, select
 from sqlalchemy.orm import Query
 
-from app.models import User, UserRole, Vendor
+from app.models import ApprovalStatus, PaymentApproval, User, UserRole, Vendor, VendorInvoice
 
 GROUP_ROLES = frozenset({UserRole.ADMIN_CEO, UserRole.CFO})
 RESTRICTED_NAME = "Group company (restricted)"
@@ -22,6 +23,31 @@ def sees_group_companies(user: User) -> bool:
 def visible_vendors(q: Query, user: User) -> Query:
     """Filter a query over ``Vendor`` to the vendors this user may see."""
     return q if sees_group_companies(user) else q.filter(Vendor.is_group_company.is_(False))
+
+
+def _is_group_payout():
+    """SQL condition: the payout pays a group company, through its vendor or its single bill."""
+    group_vendors = select(Vendor.id).where(Vendor.is_group_company.is_(True))
+    group_bills = select(VendorInvoice.id).where(VendorInvoice.vendor_id.in_(group_vendors))
+    # The NULL guards keep a payout with no vendor or no single bill from reading as unknown.
+    return or_(
+        and_(PaymentApproval.vendor_id.is_not(None), PaymentApproval.vendor_id.in_(group_vendors)),
+        and_(PaymentApproval.vendor_invoice_id.is_not(None), PaymentApproval.vendor_invoice_id.in_(group_bills)),
+    )
+
+
+def visible_payouts(q: Query, user: User) -> Query:
+    """Filter a query over ``PaymentApproval`` to the payouts this user may see.
+
+    A payout to a group company is seen by the CFO and CEO. The Finance Manager, who signs
+    the first (Head of Finance) stage, sees it only while it waits on that stage.
+    """
+    if sees_group_companies(user):
+        return q
+    not_group = not_(_is_group_payout())
+    if user.role == UserRole.FINANCE_MANAGER:
+        return q.filter(or_(not_group, PaymentApproval.status == ApprovalStatus.SUBMITTED_HOF))
+    return q.filter(not_group)
 
 
 def assert_visible(vendor: Vendor | None, user: User) -> Vendor:

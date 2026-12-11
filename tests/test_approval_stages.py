@@ -9,7 +9,7 @@ from app.models import ApprovalStatus, AuditLog, PaymentApproval, UserRole
 from app.models.approval import PayoutStageApproval
 from app.services.approval import CEO_SIGNOFF_THRESHOLD, STAGE_CEO, STAGE_CFO, STAGE_HEAD_OF_FINANCE, required_stages
 from tests.approval_helpers import approve_all_stages
-from tests.conftest import auth_header
+from tests.conftest import _make_user, auth_header
 
 BELOW_THRESHOLD = 999_999.99
 AT_THRESHOLD = 1_000_000
@@ -123,6 +123,28 @@ def test_the_ceo_can_also_use_the_ceo_route_for_their_stage(client, users):
     res = client.post(f"/api/approvals/{p['id']}/ceo", json={"approve": True}, headers=auth_header(users["ceo"]))
     assert res.status_code == 200, res.text
     assert res.json()["status"] == "Payment Ready"
+
+
+# ---------- maker-checker ----------
+
+
+def test_whoever_raised_a_payout_cannot_sign_its_head_of_finance_stage(client, users, db):
+    res = client.post("/api/approvals", json={"payee_name": "Quanta Labs", "amount": BELOW_THRESHOLD},
+                      headers=auth_header(users["manager"]))
+    assert res.status_code == 201, res.text
+    p = res.json()
+    submit(client, users, p["id"])
+
+    res = decide(client, users["manager"], p["id"])
+    assert res.status_code == 403
+    assert "maker-checker" in res.json()["detail"] and "raised this payout" in res.json()["detail"]
+    res = decide(client, users["manager"], p["id"], approve=False, comment="Wrong bank")
+    assert res.status_code == 403
+    assert db.get(PaymentApproval, p["id"]).status == ApprovalStatus.SUBMITTED_HOF
+
+    # Another Head of Finance signs it.
+    other = _make_user(db, "manager2@optiminastic.com", UserRole.FINANCE_MANAGER)
+    assert decide(client, other, p["id"]).json()["status"] == "Submitted for CFO Approval"
 
 
 # ---------- one person, one stage ----------

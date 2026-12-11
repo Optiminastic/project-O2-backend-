@@ -5,7 +5,7 @@ import pytest
 from app.models import InvoiceStatus, ProjectVendor, ProjectVendorService, Service, Vendor, VendorInvoice
 from app.services.numbering import business_date
 from app.services.vendor_payouts import split_equally
-from tests.approval_helpers import approve_all_stages
+from tests.approval_helpers import approve_all_stages, second_head_of_finance
 from tests.conftest import assignment_for, auth_header
 
 
@@ -128,8 +128,9 @@ def test_a_rejected_payment_frees_the_bill_again(client, users, vendor):
     a = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)]).json()
     first = payout(client, users["manager"], vendor.id, [a["id"]], 10600).json()
     client.post(f"/api/approvals/{first['id']}/submit", headers=auth_header(users["manager"]))
+    # Raised by the manager, so another Head of Finance decides it (maker-checker).
     res = client.post(f"/api/approvals/{first['id']}/decide", json={"approve": False, "comment": "Wrong bank"},
-                      headers=auth_header(users["manager"]))
+                      headers=auth_header(second_head_of_finance()))
     assert res.json()["status"] == "Head of Finance Rejected"
     assert payout(client, users["manager"], vendor.id, [a["id"]], 10600).status_code == 201
     # The rejected one cannot be resubmitted now that the bill is covered again.

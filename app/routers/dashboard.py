@@ -25,6 +25,8 @@ from app.schemas.misc import DashboardSummary, CashflowPoint, ProfitOut, Project
 from app.core.period import Period, month_period
 from app.services import profit as profit_svc
 from app.services import tax_registers
+from app.services.approval import STAGES
+from app.services.group_companies import visible_payouts
 
 _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
@@ -36,6 +38,27 @@ PENDING_APPROVAL_STATES = {
     ApprovalStatus.SUBMITTED_CEO,
     ApprovalStatus.PAYMENT_READY,
 }
+# How many payouts the dashboard lists.
+APPROVALS_QUEUE_SIZE = 6
+
+
+def _actionable_statuses(user: User) -> set[ApprovalStatus]:
+    """The pending statuses that wait on this user: an approver's own stage, and for the
+    Finance Manager also payouts ready to be marked paid. Anyone else sees every pending payout."""
+    own = {stage.waiting for stage in STAGES.values() if stage.role == user.role}
+    if not own:
+        return PENDING_APPROVAL_STATES
+    if user.role == UserRole.FINANCE_MANAGER:
+        own.add(ApprovalStatus.PAYMENT_READY)
+    return own
+
+
+def _awaits(approval: PaymentApproval, user: User, statuses: set[ApprovalStatus]) -> bool:
+    if approval.status not in statuses:
+        return False
+    # Whoever raised a payout cannot sign its Head of Finance stage (maker-checker).
+    raised_it = approval.requested_by_id is not None and approval.requested_by_id == user.id
+    return not (approval.status == ApprovalStatus.SUBMITTED_HOF and raised_it)
 
 
 @router.get("/revenue", response_model=list[CashflowPoint])
@@ -93,7 +116,7 @@ def summary(
     user: User = Depends(get_current_user),
 ):
     invoice_q = db.query(ClientInvoice)
-    approval_q = db.query(PaymentApproval)
+    approval_q = visible_payouts(db.query(PaymentApproval), user)
     vendor_q = db.query(VendorInvoice)
     txn_q = db.query(BankTransaction)
     if period:
@@ -104,7 +127,7 @@ def summary(
     all_invoices = invoice_q.all()
     # Proformas carry no receivable and no GST liability until issued.
     invoices = [i for i in all_invoices if i.status not in PROFORMA_STAGES]
-    approvals = approval_q.all()
+    approvals = approval_q.order_by(PaymentApproval.created_at.desc(), PaymentApproval.id.desc()).all()
     vendor_invoices = vendor_q.all()
     txns = txn_q.all()
 
@@ -137,7 +160,9 @@ def summary(
         for i in recent
     ]
 
-    queue = [a for a in approvals if a.status in PENDING_APPROVAL_STATES][:6]
+    # Filtered to what waits on the caller before it is cut, so nothing of theirs falls off the list.
+    actionable = _actionable_statuses(user)
+    queue = [a for a in approvals if _awaits(a, user, actionable)][:APPROVALS_QUEUE_SIZE]
     approvals_queue = [
         {
             "id": a.id,

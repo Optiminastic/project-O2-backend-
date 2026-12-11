@@ -75,7 +75,7 @@ def test_sending_without_email_set_up_records_nothing(client, users, project):
     h = auth_header(users["manager"])
     res = client.post(f"/api/projects/{project['id']}/mou/send", headers=h)
     assert res.status_code == 200, res.text
-    assert res.json() == {"to_email": "accounts@acme.example", "cc": [], "emailed": False}
+    assert res.json() == {"to_email": "accounts@acme.example", "cc": [], "emailed": False, "failed": False}
     assert client.get(f"/api/projects/{project['id']}", headers=h).json()["mou_sent_at"] is None
 
 
@@ -150,3 +150,44 @@ def test_a_failed_mou_email_does_not_fail_project_creation(client, users, client
     assert body["mou_sent_at"] is None and "MOU was not sent" in body["mou_note"]
     assert db.get(Project, body["id"]) is not None
     assert "Client MOU not sent on project creation" in _actions(db, body["id"])
+
+
+def _email_set_up(monkeypatch):
+    monkeypatch.setattr(settings, "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(settings, "smtp_from_email", "noreply@example.com")
+
+
+def test_a_failed_send_is_told_apart_from_email_not_set_up(client, users, client_row, vendors, db, monkeypatch):  # noqa: F811
+    _email_set_up(monkeypatch)
+    monkeypatch.setattr(client_mou, "send_email", lambda **kwargs: False)
+    res = create(client, users["manager"], project_body(client_row, vendors))
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["mou_sent_at"] is None
+    assert "failed" in body["mou_note"] and "not set up" not in body["mou_note"]
+    actions = _actions(db, body["id"])
+    assert "Client MOU email failed to send" in actions
+    assert "Client MOU email not sent (email not set up)" not in actions
+
+    res = client.post(f"/api/projects/{body['id']}/mou/send", headers=auth_header(users["manager"]))
+    assert res.status_code == 200, res.text
+    assert (res.json()["emailed"], res.json()["failed"]) == (False, True)
+
+
+def test_an_mou_emailed_but_not_recorded_is_not_reported_as_unsent(client, users, client_row, vendors, db, monkeypatch):  # noqa: F811
+    from app.routers import projects as projects_router  # noqa: PLC0415
+
+    monkeypatch.setattr(client_mou, "send_email", lambda **kwargs: True)
+    real_log_action = projects_router.log_action
+
+    def failing_log_action(db_, user, action, *args, **kwargs):
+        if action == "Emailed client MOU":
+            raise RuntimeError("database went away")
+        return real_log_action(db_, user, action, *args, **kwargs)
+
+    monkeypatch.setattr(projects_router, "log_action", failing_log_action)
+    res = create(client, users["manager"], project_body(client_row, vendors))
+    assert res.status_code == 201, res.text
+    note = res.json()["mou_note"]
+    assert "was emailed" in note and "not sent" not in note
+    assert db.get(Project, res.json()["id"]) is not None

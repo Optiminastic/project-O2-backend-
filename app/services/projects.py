@@ -27,6 +27,7 @@ WORK_ORDER_PREFIX = "WO"
 PROJECT_CODE_SERIES = "PRJ"
 # Reports are due on this day of the month after the project starts.
 REPORT_DUE_DAY = 25
+PAISE_PER_RUPEE = 100
 
 
 def month_start(on: date | None) -> date | None:
@@ -132,6 +133,11 @@ def assert_within_budget(project: Project, committed_before: float) -> None:
             f"This takes the vendor costs to ₹{after:,.2f}, over the project's ₹{budget:,.2f} vendor budget"
             f" (₹{max(budget - committed_before, 0):,.2f} was left). Raise the budget or lower the agreed costs.",
         )
+
+
+def money_changed(new: float | None, old: float | None) -> bool:
+    """Whether two rupee amounts differ by at least a paisa. Blank counts as zero."""
+    return round((new or 0) * PAISE_PER_RUPEE) != round((old or 0) * PAISE_PER_RUPEE)
 
 
 def assert_budget_within_contract(budget: float | None, contract_value: float | None) -> None:

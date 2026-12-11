@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import text
 
 from app.database import engine
-from app.models import AuditLog, Service, Vendor, VendorAllocation, VendorInvoice
+from app.models import AuditLog, Project, Service, Vendor, VendorAllocation, VendorInvoice
 from app.services.numbering import business_date, financial_year, month_end
 from app.services.projects import default_report_date
 from tests.conftest import auth_header, default_service_id
@@ -236,6 +236,34 @@ def test_vendor_budget_cannot_exceed_the_contract_value(client, users, client_ro
     assert client.patch(url, json={"budget": 495000, "contract_value": 500000}, headers=h).status_code == 200
     # Without a contract value the budget is not capped by it.
     assert create(client, users["manager"], project_body(client_row, vendors, code="NO-CV")).status_code == 201
+
+
+def _over_budget_project(client, users, client_row, vendors, db) -> dict:
+    """A project saved before the budget rule: a 500,000 vendor budget over a 450,000 contract."""
+    p = create(client, users["manager"], project_body(client_row, vendors)).json()
+    row = db.get(Project, p["id"])
+    row.contract_value = 450000
+    db.commit()
+    return p
+
+
+def test_a_project_already_over_budget_can_still_be_renamed_or_redated(client, users, client_row, vendors, db):
+    p = _over_budget_project(client, users, client_row, vendors, db)
+    url, h = f"/api/projects/{p['id']}", auth_header(users["manager"])
+    res = client.patch(url, json={"title": "Axis Q4 study (renamed)", "end_date": "2026-12-15"}, headers=h)
+    assert res.status_code == 200, res.text
+    # The edit form sends the budget and contract value back unchanged: still allowed.
+    same = {"title": "Axis Q4 study", "budget": 500000, "contract_value": 450000}
+    assert client.patch(url, json=same, headers=h).status_code == 200
+
+
+def test_changing_the_budget_of_an_over_budget_project_is_checked(client, users, client_row, vendors, db):
+    p = _over_budget_project(client, users, client_row, vendors, db)
+    url, h = f"/api/projects/{p['id']}", auth_header(users["manager"])
+    res = client.patch(url, json={"budget": 480000, "contract_value": 450000}, headers=h)
+    assert res.status_code == 400 and "contract value" in res.json()["detail"]
+    assert client.patch(url, json={"contract_value": 460000}, headers=h).status_code == 400
+    assert client.patch(url, json={"budget": 450000}, headers=h).status_code == 200
 
 
 def test_each_service_has_one_vendor(client, users, client_row, vendors):
