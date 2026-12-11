@@ -7,7 +7,7 @@ work order; vendor bills charge against those codes.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 from fastapi import HTTPException, status
 from sqlalchemy import func
@@ -320,14 +320,17 @@ def invoice_status(agreed: float, invoiced: float) -> str:
     return "Partly invoiced"
 
 
-def _paid_assignments(db: Session, assignment_ids: list[int]) -> dict[int, float]:
-    """Released vendor payouts per assigned service, through the bill lines they settled."""
+def _paid_assignments(db: Session, assignment_ids: list[int]) -> dict[int, tuple[float, datetime | None]]:
+    """Released vendor payouts per assigned service, through the bill lines they settled.
+
+    Each value is (amount paid, when the latest of those payouts was released).
+    """
     from app.models import ApprovalStatus, PaymentApproval, PayoutAllocation  # noqa: PLC0415 - avoid a cycle
 
     if not assignment_ids:
         return {}
     rows = (
-        db.query(VendorInvoiceLine.assignment_id, func.sum(PayoutAllocation.amount))
+        db.query(VendorInvoiceLine.assignment_id, func.sum(PayoutAllocation.amount), func.max(PaymentApproval.released_at))
         .join(PayoutAllocation, PayoutAllocation.line_id == VendorInvoiceLine.id)
         .join(PaymentApproval, PaymentApproval.id == PayoutAllocation.approval_id)
         .filter(VendorInvoiceLine.assignment_id.in_(assignment_ids),
@@ -335,7 +338,7 @@ def _paid_assignments(db: Session, assignment_ids: list[int]) -> dict[int, float
         .group_by(VendorInvoiceLine.assignment_id)
         .all()
     )
-    return {a: round(total or 0.0, 2) for a, total in rows}
+    return {a: (round(total or 0.0, 2), last) for a, total, last in rows}
 
 
 def vendor_assignments(db: Session, vendor_id: int) -> list[VendorAssignmentOut]:
@@ -353,11 +356,12 @@ def vendor_assignments(db: Session, vendor_id: int) -> list[VendorAssignmentOut]
     out = []
     for r in rows:
         project, spent = r.project_vendor.project, billed.get(r.id, 0.0)
+        paid_amount, last_paid_at = paid.get(r.id, (0.0, None))
         out.append(VendorAssignmentOut(
             id=r.id, code=r.code, project_id=project.id, project_code=project.code, project_title=project.title,
             service_id=r.service_id, service_title=r.service.title, sac_code=r.service.sac_code,
             agreed_cost=r.agreed_cost, invoiced=spent, remaining=round(r.agreed_cost - spent, 2),
-            invoice_status=invoice_status(r.agreed_cost, spent), paid=paid.get(r.id, 0.0),
+            invoice_status=invoice_status(r.agreed_cost, spent), paid=paid_amount, last_paid_at=last_paid_at,
         ))
     return out
 

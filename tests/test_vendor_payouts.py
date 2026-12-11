@@ -156,6 +156,27 @@ def test_releasing_a_payment_marks_the_bills_paid(client, users, vendor, db):
     assert (job["invoice_status"], job["paid"]) == ("Partly invoiced", 10600)
 
 
+def test_a_job_shows_when_it_was_last_paid(client, users, vendor, db):
+    from datetime import datetime, timezone
+
+    from app.models import ApprovalStatus, PaymentApproval
+
+    a = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)]).json()
+    jobs = lambda: client.get(f"/api/vendors/{vendor.id}/assignments", headers=auth_header(users["exec"])).json()  # noqa: E731
+    assert jobs()[0]["last_paid_at"] is None
+    # A payout still awaiting approval is not a payment yet.
+    pending = payout(client, users["manager"], vendor.id, [a["id"]], 4000).json()
+    assert jobs()[0]["last_paid_at"] is None
+    released = [datetime(2026, 11, 3, 6, 0, tzinfo=timezone.utc), datetime(2026, 11, 20, 6, 0, tzinfo=timezone.utc)]
+    later = payout(client, users["manager"], vendor.id, [a["id"]], 3000).json()
+    for approval_id, when in zip((pending["id"], later["id"]), released):
+        row = db.get(PaymentApproval, approval_id)
+        row.status, row.released_at = ApprovalStatus.PAYMENT_RELEASED, when
+    db.commit()
+    job = jobs()[0]
+    assert job["last_paid_at"].startswith("2026-11-20") and job["paid"] == 7000
+
+
 def test_a_payment_pays_only_the_vendors_own_bills(client, users, vendor, db):
     other = Vendor(business_name="Field Force", email="hello@fieldforce.example", is_verified=True)
     db.add(other)

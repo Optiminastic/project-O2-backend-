@@ -249,3 +249,5 @@ class VendorAssignmentOut(BaseModel):
     invoice_status: str
     # Released to the vendor against this code's bill lines (after commission).
     paid: float = 0.0
+    # When the latest released or verified payout on this code was released; null if none.
+    last_paid_at: datetime | None = None
