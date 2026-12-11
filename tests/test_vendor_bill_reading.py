@@ -9,6 +9,7 @@ import pytest
 from app.assistant import llm
 from app.models import ProjectVendorService, Vendor
 from app.services.numbering import business_date
+from tests.approval_helpers import approve_all_stages
 from tests.conftest import assignment_for, auth_header
 from tests.test_vendor_payouts import bill, payout, second_code
 
@@ -154,8 +155,7 @@ def test_a_bill_shows_when_the_vendor_was_last_paid(client, users, vendor):
     b = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)]).json()
     assert b["last_paid_at"] is None
     p = payout(client, users["manager"], vendor.id, [b["id"]], 5000).json()
-    client.post(f"/api/approvals/{p['id']}/submit", headers=auth_header(users["manager"]))
-    client.post(f"/api/approvals/{p['id']}/ceo", json={"approve": True}, headers=auth_header(users["ceo"]))
+    approve_all_stages(client, users, p["id"])
     # Approved but not yet released: not paid.
     listed = client.get("/api/vendors/invoices/all", headers=auth_header(users["exec"])).json()
     assert listed[0]["last_paid_at"] is None

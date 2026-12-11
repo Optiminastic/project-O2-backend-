@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 from app.models.enums import ReportReviewStatus, ApprovalStatus, VerificationStatus, PaymentMode
 from app.schemas.fields import (
-    BankReference,
+    OptionalBankReference,
     Money,
     Name,
     OptionalName,
@@ -97,7 +97,8 @@ class ApprovalDecision(BaseModel):
 
 
 class PaymentRelease(BaseModel):
-    payment_reference: BankReference
+    # The bank reference (UTR) is optional: blank or missing is stored as none.
+    payment_reference: OptionalBankReference = None
 
 
 class ApprovalActionOut(BaseModel):
@@ -109,6 +110,20 @@ class ApprovalActionOut(BaseModel):
     decision: str
     comments: str | None
     created_at: datetime
+
+
+class ApprovalStageOut(BaseModel):
+    """One sign-off stage of a payout. ``state`` is done, waiting, rejected or pending."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    key: str
+    label: str
+    role: str
+    state: str
+    approver_id: int | None = None
+    approver_name: str | None = None
+    approved_at: datetime | None = None
 
 
 class ApprovalOut(BaseModel):
@@ -131,6 +146,8 @@ class ApprovalOut(BaseModel):
     created_at: datetime
     # How a vendor payout is split over its bills and their service lines.
     allocations: list["PayoutAllocationOut"] = []
+    # The sign-off stages in order. Empty for payouts approved under the old single CEO sign-off.
+    stages: list[ApprovalStageOut] = []
 
 
 class PayoutAllocationOut(BaseModel):

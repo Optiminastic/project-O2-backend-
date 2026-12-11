@@ -99,6 +99,9 @@ class ReportReviewStatus(str, Enum):
 
 class ApprovalStatus(str, Enum):
     DRAFT = "Draft"
+    # Head of Finance is the FINANCE_MANAGER role, the first stage of every staged payout.
+    SUBMITTED_HOF = "Submitted for Head of Finance Approval"
+    HOF_REJECTED = "Head of Finance Rejected"
     SUBMITTED_CFO = "Submitted for CFO Approval"
     CFO_APPROVED = "CFO Approved"
     CFO_REJECTED = "CFO Rejected"

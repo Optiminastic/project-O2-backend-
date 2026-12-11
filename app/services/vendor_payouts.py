@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.models import ApprovalStatus, InvoiceStatus, PaymentApproval, PayoutAllocation, User, Vendor, VendorInvoice
 
 # Money in a payout that is not (or no longer) on its way to the vendor.
-NOT_COMMITTED = (ApprovalStatus.CFO_REJECTED, ApprovalStatus.CEO_REJECTED)
+NOT_COMMITTED = (ApprovalStatus.HOF_REJECTED, ApprovalStatus.CFO_REJECTED, ApprovalStatus.CEO_REJECTED)
 PAID = (ApprovalStatus.PAYMENT_RELEASED, ApprovalStatus.PAYMENT_VERIFIED)
 
 

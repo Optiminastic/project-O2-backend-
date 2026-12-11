@@ -24,7 +24,7 @@ from app.models.invoice import ClientInvoice, InvoiceLine, Payment, InvoiceLink,
 from app.models.vendor import Vendor, VendorAllocation, VendorBankAccount, VendorInvoice, VendorInvoiceLine
 from app.models.project import Project, ProjectVendor, ProjectVendorService
 from app.models.report import VendorReport, EmailLog
-from app.models.approval import PaymentApproval, ApprovalAction, PayoutAllocation
+from app.models.approval import PaymentApproval, ApprovalAction, PayoutAllocation, PayoutStageApproval
 from app.models.verification import BankStatement, BankTransaction
 from app.models.audit import AuditLog
 from app.models.cash import CashAgent, CashEntry, CashEntryLine
@@ -120,6 +120,7 @@ __all__ = [
     "PaymentApproval",
     "ApprovalAction",
     "PayoutAllocation",
+    "PayoutStageApproval",
     "BankStatement",
     "BankTransaction",
     "AuditLog",

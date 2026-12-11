@@ -671,6 +671,30 @@ SETTLEMENT = (
     *(stmt for table in INSERT_ONLY_TABLES for stmt in insert_only_trigger(table)),
 )
 
+# Matches alembic revision e6b2d8f4a1c3 (tiered payout approvals: Head of Finance, CFO, CEO).
+# Existing payouts keep approval_round 0, which is how a payout already waiting for the CEO
+# stays approvable by the CEO alone.
+PAYOUT_STAGES = (
+    "ALTER TYPE approvalstatus ADD VALUE IF NOT EXISTS 'SUBMITTED_HOF' BEFORE 'SUBMITTED_CFO'",
+    "ALTER TYPE approvalstatus ADD VALUE IF NOT EXISTS 'HOF_REJECTED' BEFORE 'SUBMITTED_CFO'",
+    "ALTER TABLE payment_approvals ADD COLUMN IF NOT EXISTS approval_round INTEGER NOT NULL DEFAULT 0",
+    """CREATE TABLE IF NOT EXISTS payout_stage_approvals (
+        id SERIAL PRIMARY KEY,
+        approval_id INTEGER NOT NULL REFERENCES payment_approvals(id),
+        round INTEGER NOT NULL,
+        stage VARCHAR(20) NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        approver_name VARCHAR(120) NOT NULL,
+        approver_role VARCHAR(40) NOT NULL,
+        comment TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT uq_payout_stage_approvals_stage UNIQUE (approval_id, round, stage),
+        CONSTRAINT uq_payout_stage_approvals_user UNIQUE (approval_id, round, user_id))""",
+    "CREATE INDEX IF NOT EXISTS ix_payout_stage_approvals_approval_id ON payout_stage_approvals (approval_id)",
+    INSERT_ONLY_FUNCTION,
+    *insert_only_trigger("payout_stage_approvals"),
+)
+
 # The in-house agent earns no commission by fixed rule. Older issued invoices of that agent get
 # 0% and Rs 0, with one insert-only event and one audit entry each. Touches only invoices whose
 # rate is still null, so running it again changes nothing.
@@ -710,7 +734,7 @@ def apply(engine: Engine) -> None:
         + PROJECT_INVOICING + FORMS_PER_SHEET + COMPANY_BANKS + DATA_UPGRADES + COORDINATOR_ROLE + MULTI_INVOICE_RECEIPTS
         + VENDOR_GROUP_AND_TDS + E_INVOICE + VENDOR_MSME + PROJECT_VENDOR_SERVICES + VENDOR_PAYOUTS
         + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH + CLIENT_DOCUMENTS + CLIENT_PROPOSAL_DROPPED + CASH_AGENTS + TDS_CHECKS
-        + PROJECT_MOU + SETTLEMENT,
+        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES,
     )
     _ensure_house_agent(engine)
     backfill_house_agent_commission(engine)

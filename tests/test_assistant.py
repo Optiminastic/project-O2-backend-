@@ -267,6 +267,7 @@ NEVER_A_TOOL = {
     ("post", "/api/projects/{project_id}/settlement/unreconcile"),
     ("post", "/api/projects/{project_id}/settlement/finalize"),
     ("post", "/api/projects/{project_id}/settlement/reopen"),
+    ("post", "/api/approvals/{approval_id}/ceo"),  # kept for older clients; decide_approval covers it
 }
 
 

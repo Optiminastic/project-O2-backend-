@@ -97,8 +97,12 @@ def _visible(q, user: User):
     return q.filter(or_(PaymentApproval.vendor_invoice_id.is_(None), PaymentApproval.vendor_invoice_id.not_in(group_bills)))
 
 
-def _get(db: Session, approval_id: int, user: User) -> PaymentApproval:
-    approval = _visible(db.query(PaymentApproval), user).filter(PaymentApproval.id == approval_id).first()
+def _get(db: Session, approval_id: int, user: User, lock: bool = False) -> PaymentApproval:
+    q = _visible(db.query(PaymentApproval), user).filter(PaymentApproval.id == approval_id)
+    if lock:
+        # Two approvers acting at once: the second waits, then sees the first one's stage.
+        q = q.populate_existing().with_for_update(of=PaymentApproval)
+    approval = q.first()
     if not approval:
         raise HTTPException(404, "Approval not found")
     return approval
@@ -106,12 +110,23 @@ def _get(db: Session, approval_id: int, user: User) -> PaymentApproval:
 
 @router.post("/{approval_id}/submit", response_model=ApprovalDetail)
 def submit(approval_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles(*NON_EXEC))):
-    approval = _get(db, approval_id, user)
+    approval = _get(db, approval_id, user, lock=True)
     vendor_payouts.assert_still_within_due(db, approval)
     approval_svc.submit_for_approval(db, approval, user)
     db.commit()
     db.refresh(approval)
     return approval
+
+
+@router.post("/{approval_id}/decide", response_model=ApprovalDetail)
+def decide(
+    approval_id: int,
+    decision: ApprovalDecision,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*approval_svc.APPROVER_ROLES)),
+):
+    """Approve or reject the stage the payout is waiting on, as that stage's role."""
+    return _decide(db, approval_id, user, decision)
 
 
 @router.post("/{approval_id}/ceo", response_model=ApprovalDetail)
@@ -121,8 +136,13 @@ def ceo_decision(
     db: Session = Depends(get_db),
     user: User = Depends(require_roles(UserRole.ADMIN_CEO)),
 ):
-    approval = _get(db, approval_id, user)
-    approval_svc.ceo_decision(db, approval, user, decision.approve, decision.comment)
+    """The CEO's stage. Kept for older clients: the same as /decide for the CEO."""
+    return _decide(db, approval_id, user, decision)
+
+
+def _decide(db: Session, approval_id: int, user: User, decision: ApprovalDecision) -> PaymentApproval:
+    approval = _get(db, approval_id, user, lock=True)
+    approval_svc.decide(db, approval, user, decision.approve, decision.comment)
     db.commit()
     db.refresh(approval)
     return approval
@@ -133,10 +153,10 @@ def release(
     approval_id: int,
     payload: PaymentRelease,
     db: Session = Depends(get_db),
-    # The Finance Manager records the payout's reference ID to complete it.
+    # The Finance Manager marks the payout paid, with its bank reference if they have it.
     user: User = Depends(require_roles(UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER)),
 ):
-    approval = _get(db, approval_id, user)
+    approval = _get(db, approval_id, user, lock=True)
     approval_svc.release_payment(db, approval, user, payload.payment_reference)
     db.flush()
     vendor_payouts.refresh_bill_status(db, approval)

@@ -5,6 +5,7 @@ import pytest
 from app.models import InvoiceStatus, ProjectVendor, ProjectVendorService, Service, Vendor, VendorInvoice
 from app.services.numbering import business_date
 from app.services.vendor_payouts import split_equally
+from tests.approval_helpers import approve_all_stages
 from tests.conftest import assignment_for, auth_header
 
 
@@ -127,8 +128,9 @@ def test_a_rejected_payment_frees_the_bill_again(client, users, vendor):
     a = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)]).json()
     first = payout(client, users["manager"], vendor.id, [a["id"]], 10600).json()
     client.post(f"/api/approvals/{first['id']}/submit", headers=auth_header(users["manager"]))
-    client.post(f"/api/approvals/{first['id']}/ceo", json={"approve": False, "comment": "Wrong bank"},
-                headers=auth_header(users["ceo"]))
+    res = client.post(f"/api/approvals/{first['id']}/decide", json={"approve": False, "comment": "Wrong bank"},
+                      headers=auth_header(users["manager"]))
+    assert res.json()["status"] == "Head of Finance Rejected"
     assert payout(client, users["manager"], vendor.id, [a["id"]], 10600).status_code == 201
     # The rejected one cannot be resubmitted now that the bill is covered again.
     res = client.post(f"/api/approvals/{first['id']}/submit", headers=auth_header(users["manager"]))
@@ -140,8 +142,7 @@ def test_releasing_a_payment_marks_the_bills_paid(client, users, vendor, db):
 
     def pay(amount, utr):
         p = payout(client, users["manager"], vendor.id, [a["id"]], amount).json()
-        client.post(f"/api/approvals/{p['id']}/submit", headers=auth_header(users["manager"]))
-        client.post(f"/api/approvals/{p['id']}/ceo", json={"approve": True}, headers=auth_header(users["ceo"]))
+        approve_all_stages(client, users, p["id"])
         res = client.post(f"/api/approvals/{p['id']}/release", json={"payment_reference": utr},
                           headers=auth_header(users["manager"]))
         assert res.status_code == 200, res.text

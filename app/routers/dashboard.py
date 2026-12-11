@@ -31,6 +31,8 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep"
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 PENDING_APPROVAL_STATES = {
+    ApprovalStatus.SUBMITTED_HOF,
+    ApprovalStatus.SUBMITTED_CFO,
     ApprovalStatus.SUBMITTED_CEO,
     ApprovalStatus.PAYMENT_READY,
 }

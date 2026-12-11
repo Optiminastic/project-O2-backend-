@@ -1,15 +1,16 @@
 from datetime import datetime
 
-from sqlalchemy import String, Text, Float, DateTime, ForeignKey, Enum as SAEnum
+from sqlalchemy import DDL, Integer, String, Text, Float, DateTime, ForeignKey, UniqueConstraint, Enum as SAEnum, event, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 from app.models.mixins import TimestampMixin
 from app.models.enums import ApprovalStatus
+from app.schema_upgrades import INSERT_ONLY_FUNCTION, insert_only_trigger
 
 
 class PaymentApproval(Base, TimestampMixin):
-    """An outgoing-payment approval request governed by CFO -> CEO sign-off."""
+    """An outgoing-payment approval request, signed off in stages (see services/approval.py)."""
 
     __tablename__ = "payment_approvals"
 
@@ -32,9 +33,12 @@ class PaymentApproval(Base, TimestampMixin):
 
     cfo_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     ceo_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Bank transaction reference (UTR / txn id) of the actual payout — mandatory to release.
+    # Bank transaction reference (UTR / txn id) of the actual payout. Optional when releasing.
     payment_reference: Mapped[str | None] = mapped_column(String(120), nullable=True)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Bumped on every submission, so a resubmitted payout's stages start afresh. 0 means never
+    # submitted under staged approvals (a draft, or a payout from the single CEO sign-off days).
+    approval_round: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     actions: Mapped[list["ApprovalAction"]] = relationship(
         back_populates="approval", cascade="all, delete-orphan", order_by="ApprovalAction.id"
@@ -43,6 +47,17 @@ class PaymentApproval(Base, TimestampMixin):
     allocations: Mapped[list["PayoutAllocation"]] = relationship(
         back_populates="approval", cascade="all, delete-orphan", order_by="PayoutAllocation.id"
     )
+    # Insert-only: written by services/approval.py, never through this collection.
+    stage_approvals: Mapped[list["PayoutStageApproval"]] = relationship(
+        viewonly=True, lazy="selectin", order_by="PayoutStageApproval.id"
+    )
+
+    @property
+    def stages(self) -> list:
+        """The sign-off stages this payout goes through, and how far it has got."""
+        from app.services.approval import stage_chain  # noqa: PLC0415 - services import models
+
+        return stage_chain(self)
 
 
 class PayoutAllocation(Base):
@@ -86,6 +101,38 @@ class ApprovalAction(Base, TimestampMixin):
     changes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     approval: Mapped["PaymentApproval"] = relationship(back_populates="actions")
+
+
+class PayoutStageApproval(Base):
+    """One person's sign-off of one stage of a payout, in one submission round. Insert-only.
+
+    The unique keys hold the rules in the database too: a stage is signed once per round,
+    and one person signs at most one stage of a round.
+    """
+
+    __tablename__ = "payout_stage_approvals"
+    __table_args__ = (
+        UniqueConstraint("approval_id", "round", "stage", name="uq_payout_stage_approvals_stage"),
+        UniqueConstraint("approval_id", "round", "user_id", name="uq_payout_stage_approvals_user"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    approval_id: Mapped[int] = mapped_column(ForeignKey("payment_approvals.id"), index=True)
+    round: Mapped[int] = mapped_column(Integer)
+    stage: Mapped[str] = mapped_column(String(20))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    approver_name: Mapped[str] = mapped_column(String(120))
+    approver_role: Mapped[str] = mapped_column(String(40))
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# Tests build the schema with create_all, so attach the same trigger DDL that production gets
+# from schema_upgrades.PAYOUT_STAGES. DDL treats % as a format marker, so the function's is doubled.
+_stage_table = PayoutStageApproval.__table__
+event.listen(_stage_table, "after_create", DDL(INSERT_ONLY_FUNCTION.replace("%", "%%")).execute_if(dialect="postgresql"))
+for _stmt in insert_only_trigger(_stage_table.name):
+    event.listen(_stage_table, "after_create", DDL(_stmt).execute_if(dialect="postgresql"))
 
 
 def _attach_last_paid_at() -> None:
