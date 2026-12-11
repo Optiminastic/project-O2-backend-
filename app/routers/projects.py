@@ -156,6 +156,7 @@ def create_project(
     services = usable_services(db, payload.service_ids)
     start = rules.month_start(payload.start_date)
     rules.assert_dates(start, payload.end_date)
+    rules.assert_budget_within_contract(payload.budget, payload.contract_value)
     if payload.code:
         rules.assert_code_free(db, payload.code)
 
@@ -210,6 +211,10 @@ def update_project(
     if "code" in changes:
         rules.assert_code_free(db, changes["code"], exclude_id=project.id)
     rules.assert_dates(changes.get("start_date", project.start_date), changes.get("end_date", project.end_date))
+    if "budget" in changes or "contract_value" in changes:
+        rules.assert_budget_within_contract(
+            changes.get("budget", project.budget), changes.get("contract_value", project.contract_value)
+        )
 
     for field, value in changes.items():
         setattr(project, field, value)

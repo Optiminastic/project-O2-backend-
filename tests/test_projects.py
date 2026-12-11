@@ -225,6 +225,19 @@ def test_a_project_without_a_budget_has_no_cap(client, users, client_row, vendor
     assert res.status_code == 201, res.text
 
 
+def test_vendor_budget_cannot_exceed_the_contract_value(client, users, client_row, vendors):
+    res = create(client, users["manager"], project_body(client_row, vendors, contract_value=450000))
+    assert res.status_code == 400 and "contract value" in res.json()["detail"]
+    # Equal to the contract value is fine.
+    p = create(client, users["manager"], project_body(client_row, vendors, contract_value=500000)).json()
+    url, h = f"/api/projects/{p['id']}", auth_header(users["manager"])
+    assert client.patch(url, json={"budget": 500001}, headers=h).status_code == 400
+    assert client.patch(url, json={"contract_value": 499999}, headers=h).status_code == 400
+    assert client.patch(url, json={"budget": 495000, "contract_value": 500000}, headers=h).status_code == 200
+    # Without a contract value the budget is not capped by it.
+    assert create(client, users["manager"], project_body(client_row, vendors, code="NO-CV")).status_code == 201
+
+
 def test_each_service_has_one_vendor(client, users, client_row, vendors):
     p = create(client, users["manager"], project_body(client_row, vendors)).json()
     h = auth_header(users["manager"])

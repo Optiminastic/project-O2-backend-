@@ -134,6 +134,16 @@ def assert_within_budget(project: Project, committed_before: float) -> None:
         )
 
 
+def assert_budget_within_contract(budget: float | None, contract_value: float | None) -> None:
+    """With a contract value set, the vendor budget may not be more than it."""
+    budget, contract = budget or 0, contract_value or 0
+    if contract > 0 and budget > contract + 0.005:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"The vendor budget (₹{budget:,.2f}) cannot be more than the contract value (₹{contract:,.2f}).",
+        )
+
+
 def _assert_one_vendor_per_service(project: Project, vendor: Vendor, new_service_ids: set[int]) -> None:
     """Each service on a project is delivered by one vendor. Pairs made before this rule are left as they are."""
     taken = {line.service_id: pv.vendor.business_name for pv in project.vendors if pv.vendor_id != vendor.id

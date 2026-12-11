@@ -5,12 +5,14 @@ The environment is set before ``app`` is imported because ``app.config`` and
 """
 
 import os
+import re
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
     "postgresql+psycopg://o2_admin:o2_secret@localhost:5544/projecto2_test",
 )
-if not TEST_DATABASE_URL.rsplit("/", 1)[-1].endswith("_test"):
+# The database name must end in _test, optionally numbered (projecto2_test2) for parallel runs.
+if not re.search(r"_test\d*$", TEST_DATABASE_URL.rsplit("/", 1)[-1]):
     raise RuntimeError(f"Refusing to run tests against a non-test database: {TEST_DATABASE_URL}")
 
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
