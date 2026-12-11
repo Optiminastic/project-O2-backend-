@@ -16,6 +16,8 @@ import httpx
 from app.config import settings
 
 TIMEOUT_SECONDS = 15.0
+# Reading a document (OCR) takes longer than a lookup.
+UPLOAD_TIMEOUT_SECONDS = 60.0
 # Sandbox's tokens last 24 hours; fetch a new one an hour early.
 TOKEN_LIFETIME_SECONDS = 23 * 60 * 60
 # Sandbox answers 401 or 403 for an expired or revoked token.
@@ -69,28 +71,39 @@ def forget_token() -> None:
         _token, _token_expires_at = None, 0.0
 
 
-def _post(path: str, payload: dict, token: str, params: dict | None, timeout: float) -> httpx.Response:
+def _post(path: str, token: str, timeout: float, **content) -> httpx.Response:
+    """One POST; ``content`` is httpx's json= and params=, or files= for an upload."""
     with httpx.Client(timeout=timeout, transport=_transport) as http:
         return http.post(
             f"{settings.sandbox_api_url.rstrip('/')}{path}",
-            json=payload,
-            params=params,
             headers={"authorization": token, "x-api-key": settings.sandbox_api_key, "x-api-version": "1.0"},
+            **content,
         )
+
+
+def _send(path: str, timeout: float, **content) -> tuple[int, dict]:
+    try:
+        resp = _post(path, _access_token(), timeout, **content)
+        if resp.status_code in AUTH_REFUSED:
+            resp = _post(path, _access_token(renew=True), timeout, **content)
+        body = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise SandboxError(f"Sandbox request to {path} failed: {type(exc).__name__}") from exc
+    return resp.status_code, body if isinstance(body, dict) else {}
 
 
 def post(
     path: str, payload: dict, params: dict | None = None, timeout: float = TIMEOUT_SECONDS
 ) -> tuple[int, dict]:
-    """POST to Sandbox with a valid token; the status code and the JSON body.
+    """POST JSON to Sandbox with a valid token; the status code and the JSON body.
 
     ``timeout`` bounds the request itself (a shorter one suits a check made while the user waits).
     """
-    try:
-        resp = _post(path, payload, _access_token(), params, timeout)
-        if resp.status_code in AUTH_REFUSED:
-            resp = _post(path, payload, _access_token(renew=True), params, timeout)
-        body = resp.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        raise SandboxError(f"Sandbox request to {path} failed: {type(exc).__name__}") from exc
-    return resp.status_code, body if isinstance(body, dict) else {}
+    return _send(path, timeout, json=payload, params=params)
+
+
+def post_file(
+    path: str, filename: str, content: bytes, content_type: str, timeout: float = UPLOAD_TIMEOUT_SECONDS
+) -> tuple[int, dict]:
+    """POST a file to Sandbox as multipart form data (field ``file``); the status code and the JSON body."""
+    return _send(path, timeout, files={"file": (filename, content, content_type)})

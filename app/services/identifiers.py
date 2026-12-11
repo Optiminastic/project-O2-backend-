@@ -10,6 +10,8 @@ import re
 GSTIN_PATTERN = r"^[0-9]{2}[A-Z]{3}[ABCFGHJLPT][A-Z][0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"
 # The 4th character is the holder type: Company, Person, HUF, Firm, AOP, Trust, BOI, Local authority, AJP, Government.
 PAN_PATTERN = r"^[A-Z]{3}[ABCFGHJLPT][A-Z][0-9]{4}[A-Z]$"
+# TAN (tax deduction account number): 4 letters (city code and the deductor's initial), 5 digits, a letter.
+TAN_PATTERN = r"^[A-Z]{4}[0-9]{5}[A-Z]$"
 # 4 letter bank code, a zero, then the branch code.
 IFSC_PATTERN = r"^[A-Z]{4}0[A-Z0-9]{6}$"
 ACCOUNT_NUMBER_PATTERN = r"^[0-9]{9,18}$"

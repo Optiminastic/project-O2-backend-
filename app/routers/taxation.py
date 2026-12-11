@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.core.deps import require_roles
 from app.core.rbac import NON_EXEC
-from app.models import Client, ClientInvoice, ClientTdsCertificate, VendorInvoice, Payment, User
+from app.models import Client, ClientInvoice, ClientTdsCertificate, Form26asDeductor, Form26asStatement, VendorInvoice, Payment, User
 from app.routers.vendors import DOCUMENT_TYPES, MAX_DOCUMENT_BYTES
 from app.schemas.misc import PaymentReceiptOut
 from app.schemas.taxation import (
@@ -19,12 +19,19 @@ from app.schemas.taxation import (
     ClientTdsCertificateOut,
     ClientTdsRow,
     DepositIn,
+    Form26asClientRow,
+    Form26asClientWithoutTan,
+    Form26asReconciliationOut,
+    Form26asStatementOut,
+    Form26asUnmatchedRow,
+    QuarterIn,
     PurchaseGstRow,
     SalesGstRow,
     TaxSummary,
     VendorTdsRow,
 )
 from app.services import client_tds_certificates as form16a
+from app.services import form_26as
 from app.services import storage
 from app.services import tax_registers as registers
 from app.services.audit import log_action
@@ -284,4 +291,149 @@ def remove_client_tds_certificate(
     form16a.unmark_receipts(db, cert)
     log_action(db, user, "Removed client Form 16A", "Client", cert.client_id, cert.certificate_number)
     db.delete(cert)
+    db.commit()
+
+
+# ---------- Optiminastic's Form 26AS, matched against clients' TDS ----------
+
+FORM_26AS_TYPES = ("application/pdf",)
+
+
+def _statement_out(statement: Form26asStatement) -> Form26asStatementOut:
+    return Form26asStatementOut(
+        id=statement.id, financial_year=statement.financial_year, quarter=statement.quarter, pan=statement.pan,
+        file_name=statement.file_name, deductors=len(statement.deductors), created_at=statement.created_at,
+    )
+
+
+def _statement(db: Session, statement_id: int) -> Form26asStatement:
+    statement = db.get(Form26asStatement, statement_id)
+    if not statement:
+        raise HTTPException(404, "Form 26AS not found")
+    return statement
+
+
+def _money(value) -> float | None:
+    return None if value is None else float(value)
+
+
+@router.get("/form-26as", response_model=list[Form26asStatementOut])
+def list_form_26as(
+    financial_year: str | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*NON_EXEC)),
+):
+    """Our uploaded Form 26AS statements, newest quarter first."""
+    q = db.query(Form26asStatement).options(joinedload(Form26asStatement.deductors))
+    if financial_year:
+        q = q.filter(Form26asStatement.financial_year == financial_year)
+    rows = q.order_by(Form26asStatement.financial_year.desc(), Form26asStatement.quarter.desc()).all()
+    return [_statement_out(s) for s in rows]
+
+
+@router.post("/form-26as", response_model=Form26asStatementOut, status_code=201)
+async def upload_form_26as(
+    financial_year: str = Form(...),
+    quarter: int = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*NON_EXEC)),
+):
+    """Upload Optiminastic's Form 26AS (PDF from TRACES) for a quarter; it is read with Sandbox."""
+    try:
+        data = QuarterIn(financial_year=financial_year, quarter=quarter)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors(include_url=False, include_context=False)) from exc
+    exists = db.query(Form26asStatement).filter_by(financial_year=data.financial_year, quarter=data.quarter).first()
+    if exists:
+        raise HTTPException(409, f"A Form 26AS for Q{data.quarter} {data.financial_year} is already uploaded. Remove it first.")
+    if file.content_type not in FORM_26AS_TYPES:
+        raise HTTPException(400, "Upload the Form 26AS as the PDF downloaded from TRACES.")
+    content = await file.read(MAX_DOCUMENT_BYTES + 1)
+    if len(content) > MAX_DOCUMENT_BYTES:
+        raise HTTPException(400, "The file is larger than 10 MB.")
+    if not content:
+        raise HTTPException(400, "The file is empty.")
+    name = os.path.basename(file.filename or "form-26as.pdf")[:200]
+    try:
+        parsed = form_26as.read(content, name, data.financial_year)
+    except form_26as.Form26asUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except form_26as.Form26asUnreadable as exc:
+        raise HTTPException(422, str(exc)) from exc
+    problem = form_26as.statement_problem(parsed, data.financial_year)
+    if problem:
+        raise HTTPException(400, problem)
+    statement = Form26asStatement(
+        financial_year=data.financial_year, quarter=data.quarter, pan=parsed.pan,
+        file_path=storage.save(content, name, file.content_type), file_name=name,
+        deductors=[Form26asDeductor(tan=d.tan, name=d.name, amount_paid=d.amount_paid, tds_deducted=d.tds_deducted,
+                                    tds_deposited=d.tds_deposited) for d in parsed.deductors],
+    )
+    db.add(statement)
+    db.flush()
+    log_action(db, user, "Uploaded Form 26AS", "Form26asStatement", statement.id,
+               f"Q{statement.quarter} {statement.financial_year}, {len(statement.deductors)} deductors")
+    db.commit()
+    db.refresh(statement)
+    return _statement_out(statement)
+
+
+@router.get("/form-26as/{statement_id}/reconciliation", response_model=Form26asReconciliationOut)
+def form_26as_reconciliation(
+    statement_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*NON_EXEC)),
+):
+    """Per client: TDS on our receipts vs TDS deposited under its TAN, year to the quarter's end."""
+    statement = _statement(db, statement_id)
+    result = form_26as.reconcile(db, statement)
+    return Form26asReconciliationOut(
+        statement=_statement_out(statement),
+        clients=[
+            Form26asClientRow(
+                client_id=m.client_id, client_name=m.client_name, tan=m.tan, receipts_tds=float(m.receipts_tds),
+                deposited_tds=_money(m.deposited_tds), difference=float(m.difference), status=m.status,
+                quarter_receipts_tds=float(m.quarter_receipts_tds), quarter_deposited_tds=_money(m.quarter_deposited_tds),
+            )
+            for m in result.clients
+        ],
+        unmatched=[
+            Form26asUnmatchedRow(tan=d.tan, name=d.name, amount_paid=float(d.amount_paid),
+                                 tds_deducted=float(d.tds_deducted), tds_deposited=float(d.tds_deposited))
+            for d in result.unmatched
+        ],
+        clients_without_tan=[
+            Form26asClientWithoutTan(client_id=c.client_id, client_name=c.client_name, receipts_tds=float(c.receipts_tds))
+            for c in result.without_tan
+        ],
+    )
+
+
+@router.get("/form-26as/{statement_id}/file")
+def download_form_26as(
+    statement_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*NON_EXEC)),
+):
+    statement = _statement(db, statement_id)
+    url = storage.resolve_url(statement.file_path)
+    if url:
+        return RedirectResponse(url)
+    if not os.path.exists(statement.file_path):
+        raise HTTPException(404, "The Form 26AS file is missing")
+    return FileResponse(statement.file_path, filename=statement.file_name)
+
+
+@router.delete("/form-26as/{statement_id}", status_code=204)
+def remove_form_26as(
+    statement_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*NON_EXEC)),
+):
+    """Remove a Form 26AS (uploaded for the wrong quarter, or to upload a newer one)."""
+    statement = _statement(db, statement_id)
+    log_action(db, user, "Removed Form 26AS", "Form26asStatement", statement.id,
+               f"Q{statement.quarter} {statement.financial_year}")
+    db.delete(statement)
     db.commit()

@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated
 
 from pydantic import BaseModel, BeforeValidator, Field, model_validator
@@ -127,15 +127,11 @@ class DepositIn(BaseModel):
 FINANCIAL_YEAR_PATTERN = r"^[0-9]{4}-[0-9]{2}$"
 
 
-class ClientTdsCertificateIn(BaseModel):
-    """A client's Form 16A for one quarter. Sent as form fields with the certificate file."""
+class QuarterIn(BaseModel):
+    """A quarter of a financial year ("2026-27", quarter 1 is April to June)."""
 
-    client_id: int
     financial_year: Annotated[str, Field(pattern=FINANCIAL_YEAR_PATTERN)]
     quarter: Annotated[int, Field(ge=1, le=4)]
-    certificate_number: TaxDocumentNumber
-    certificate_date: PastDate
-    tds_amount: PositiveMoney
 
     @model_validator(mode="after")
     def _consecutive_years(self):
@@ -143,6 +139,15 @@ class ClientTdsCertificateIn(BaseModel):
         if (start + 1) % 100 != end:
             raise ValueError(f"Financial year {self.financial_year} is not two years in a row, like 2026-27.")
         return self
+
+
+class ClientTdsCertificateIn(QuarterIn):
+    """A client's Form 16A for one quarter. Sent as form fields with the certificate file."""
+
+    client_id: int
+    certificate_number: TaxDocumentNumber
+    certificate_date: PastDate
+    tds_amount: PositiveMoney
 
 
 class ClientTdsCertificateOut(BaseModel):
@@ -161,3 +166,58 @@ class ClientTdsCertificateOut(BaseModel):
     # Certificate less receipts: below zero is TDS the client has not deposited.
     difference: float
     status: str
+
+
+# ---------- Optiminastic's Form 26AS ----------
+
+class Form26asStatementOut(BaseModel):
+    id: int
+    financial_year: str
+    quarter: int
+    pan: str | None
+    file_name: str
+    deductors: int
+    created_at: datetime
+
+
+class Form26asClientRow(BaseModel):
+    """A client's TDS: on our receipts vs deposited under its TAN in the 26AS.
+
+    Year to date runs from 1 April to the end of the statement's quarter. The quarter's 26AS
+    figure is empty when the previous quarter's statement is not uploaded.
+    """
+
+    client_id: int
+    client_name: str
+    tan: str
+    receipts_tds: float
+    deposited_tds: float | None
+    # Deposited less receipts: below zero is TDS the client kept back but has not deposited.
+    difference: float
+    # matched, short, excess, or not_in_26as (the TAN does not appear in the statement).
+    status: str
+    quarter_receipts_tds: float
+    quarter_deposited_tds: float | None
+
+
+class Form26asUnmatchedRow(BaseModel):
+    """A deductor in the 26AS whose TAN is no client's."""
+
+    tan: str
+    name: str
+    amount_paid: float
+    tds_deducted: float
+    tds_deposited: float
+
+
+class Form26asClientWithoutTan(BaseModel):
+    client_id: int
+    client_name: str
+    receipts_tds: float
+
+
+class Form26asReconciliationOut(BaseModel):
+    statement: Form26asStatementOut
+    clients: list[Form26asClientRow]
+    unmatched: list[Form26asUnmatchedRow]
+    clients_without_tan: list[Form26asClientWithoutTan]

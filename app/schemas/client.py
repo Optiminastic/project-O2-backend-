@@ -3,6 +3,7 @@ from datetime import datetime
 from pydantic import BaseModel, EmailStr, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.fields import (
+    OptionalTan,
     OptionalCin,
     Gstin,
     LongText,
@@ -44,6 +45,8 @@ class ClientCreate(BaseModel):
     phone: OptionalPhone = None
     billing_address: LongText
     gst_number: Gstin
+    # The TAN the client deducts TDS under; matches the client to its entries in our Form 26AS.
+    tan: OptionalTan = None
     coi: OptionalCin = None
     msme: bool
     # The Udyam registration number, kept only for (and required of) an MSME client.
@@ -73,6 +76,7 @@ class ClientUpdate(BaseModel):
     phone: OptionalPhone = None
     billing_address: LongText | None = None
     gst_number: Gstin | None = None
+    tan: OptionalTan = None
     coi: OptionalCin = None
     msme: bool | None = None
     msme_number: OptionalUdyam = None
@@ -92,6 +96,7 @@ class ClientOut(BaseModel):
     phone: str | None = None
     billing_address: str | None = None
     gst_number: str | None = None
+    tan: str | None = None
     coi: str | None = None
     msme: bool = False
     msme_number: str | None = None

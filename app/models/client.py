@@ -19,6 +19,8 @@ class Client(Base, TimestampMixin):
     phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
     billing_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     gst_number: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    # The TAN the client deducts our TDS under: how its entries in our Form 26AS are found.
+    tan: Mapped[str | None] = mapped_column(String(10), nullable=True, index=True)
     coi: Mapped[str | None] = mapped_column(String(120), nullable=True)  # Certificate of Incorporation
     # MSME (Udyam registered) clients must be paid within 45 days under the MSMED Act.
     msme: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")

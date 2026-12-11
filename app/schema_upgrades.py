@@ -439,6 +439,39 @@ VENDOR_GST_CHECK = (
 )
 
 
+# Matches alembic revision c2e7a9d4f1b6 (Optiminastic's Form 26AS; clients' TAN).
+FORM_26AS = (
+    "ALTER TABLE clients ADD COLUMN IF NOT EXISTS tan VARCHAR(10)",
+    "CREATE INDEX IF NOT EXISTS ix_clients_tan ON clients (tan)",
+    """
+    CREATE TABLE IF NOT EXISTS form_26as_statements (
+        id SERIAL PRIMARY KEY,
+        financial_year VARCHAR(7) NOT NULL,
+        quarter INTEGER NOT NULL,
+        pan VARCHAR(10),
+        file_path VARCHAR(300) NOT NULL,
+        file_name VARCHAR(200) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT uq_form_26as_quarter UNIQUE (financial_year, quarter)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS form_26as_deductors (
+        id SERIAL PRIMARY KEY,
+        statement_id INTEGER NOT NULL REFERENCES form_26as_statements(id) ON DELETE CASCADE,
+        tan VARCHAR(10) NOT NULL,
+        name VARCHAR(200) NOT NULL,
+        amount_paid NUMERIC(14, 2) NOT NULL,
+        tds_deducted NUMERIC(14, 2) NOT NULL,
+        tds_deposited NUMERIC(14, 2) NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_form_26as_deductors_statement_id ON form_26as_deductors (statement_id)",
+    "CREATE INDEX IF NOT EXISTS ix_form_26as_deductors_tan ON form_26as_deductors (tan)",
+)
+
+
 def _run(engine: Engine, statements: tuple[str, ...]) -> None:
     # AUTOCOMMIT: ALTER TYPE ... ADD VALUE must not share a transaction with later statements.
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
@@ -745,7 +778,7 @@ def apply(engine: Engine) -> None:
         + PROJECT_INVOICING + FORMS_PER_SHEET + COMPANY_BANKS + DATA_UPGRADES + COORDINATOR_ROLE + MULTI_INVOICE_RECEIPTS
         + VENDOR_GROUP_AND_TDS + E_INVOICE + VENDOR_MSME + PROJECT_VENDOR_SERVICES + VENDOR_PAYOUTS
         + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH + CLIENT_DOCUMENTS + CLIENT_PROPOSAL_DROPPED + CASH_AGENTS + TDS_CHECKS
-        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES + VENDOR_GST_CHECK,
+        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES + VENDOR_GST_CHECK + FORM_26AS,
     )
     _ensure_house_agent(engine)
     backfill_house_agent_commission(engine)

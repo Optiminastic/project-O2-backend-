@@ -78,6 +78,11 @@ Pan = Annotated[
     BeforeValidator(_compact_upper),
     _matches(ids.PAN_PATTERN, "PAN must be 10 characters like ABCDE1234F, with a valid holder type in the 4th place."),
 ]
+Tan = Annotated[
+    str,
+    BeforeValidator(_compact_upper),
+    _matches(ids.TAN_PATTERN, "TAN must be 10 characters like MUMA12345B: 4 letters, 5 digits, a letter."),
+]
 Ifsc = Annotated[
     str,
     BeforeValidator(_compact_upper),
@@ -126,6 +131,7 @@ Phone = Annotated[
 
 OptionalGstin = _optional(Gstin)
 OptionalPan = _optional(Pan)
+OptionalTan = _optional(Tan)
 OptionalIfsc = _optional(Ifsc)
 OptionalAccountNumber = _optional(AccountNumber)
 OptionalUdyam = _optional(UdyamNumber)

@@ -1,6 +1,7 @@
 from datetime import date
+from decimal import Decimal
 
-from sqlalchemy import Date, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Date, Float, ForeignKey, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -30,3 +31,44 @@ class ClientTdsCertificate(Base, TimestampMixin):
     file_name: Mapped[str] = mapped_column(String(200))
 
     client: Mapped["Client"] = relationship()  # noqa: F821
+
+
+class Form26asStatement(Base, TimestampMixin):
+    """Optiminastic's own Form 26AS, uploaded for a quarter and read with Sandbox's OCR API.
+
+    A 26AS covers the financial year to the day it is downloaded, so the statement uploaded for
+    a quarter holds each deductor's TDS from 1 April to (about) the end of that quarter.
+    Only Part I totals per deductor are kept, in ``deductors``.
+    """
+
+    __tablename__ = "form_26as_statements"
+    __table_args__ = (UniqueConstraint("financial_year", "quarter", name="uq_form_26as_quarter"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # "2026-27"; quarter 1 is April to June, 4 is January to March.
+    financial_year: Mapped[str] = mapped_column(String(7))
+    quarter: Mapped[int] = mapped_column(Integer)
+    # The PAN the statement is for, as read from it.
+    pan: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    file_path: Mapped[str] = mapped_column(String(300))
+    file_name: Mapped[str] = mapped_column(String(200))
+
+    deductors: Mapped[list["Form26asDeductor"]] = relationship(
+        back_populates="statement", cascade="all, delete-orphan", order_by="Form26asDeductor.id"
+    )
+
+
+class Form26asDeductor(Base):
+    """One deductor in Part I of a Form 26AS: TDS it deducted from us and deposited, year to date."""
+
+    __tablename__ = "form_26as_deductors"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    statement_id: Mapped[int] = mapped_column(ForeignKey("form_26as_statements.id", ondelete="CASCADE"), index=True)
+    tan: Mapped[str] = mapped_column(String(10), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    amount_paid: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    tds_deducted: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    tds_deposited: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+
+    statement: Mapped[Form26asStatement] = relationship(back_populates="deductors")

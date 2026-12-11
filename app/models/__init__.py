@@ -28,7 +28,7 @@ from app.models.approval import PaymentApproval, ApprovalAction, PayoutAllocatio
 from app.models.verification import BankStatement, BankTransaction
 from app.models.audit import AuditLog
 from app.models.cash import CashAgent, CashEntry, CashEntryLine
-from app.models.tax import ClientTdsCertificate
+from app.models.tax import ClientTdsCertificate, Form26asDeductor, Form26asStatement
 from app.models.settlement import (
     AGENT_EVENT_CAPTURED,
     AGENT_EVENT_CEO_CHANGE,
@@ -80,6 +80,8 @@ __all__ = [
     "SettlementSnapshot",
     "CashAgent",
     "ClientTdsCertificate",
+    "Form26asDeductor",
+    "Form26asStatement",
     "CashEntry",
     "CashEntryLine",
     "UserRole",
