@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
@@ -30,6 +32,7 @@ from app.services.invoice_workflow import format_inr
 from app.services.work_order import render_work_order_pdf, work_order_filename
 
 router = APIRouter(prefix="/projects", tags=["projects"])
+logger = logging.getLogger(__name__)
 
 # Creating or changing a project commits spending, so executives can only view.
 EDIT_ROLES = NON_EXEC
@@ -174,7 +177,44 @@ def create_project(
     db.flush()
     log_action(db, user, "Created project", "Project", project.id, f"{project.code} {project.title}")
     db.commit()
-    return _detail(db, _load(db, project.id), user)
+    mou_note = _send_mou_on_create(db, _load(db, project.id), user)
+    detail = _detail(db, _load(db, project.id), user)
+    detail.mou_note = mou_note
+    return detail
+
+
+def _send_mou_on_create(db: Session, project: Project, user: User) -> str | None:
+    """Email the client its MOU for a project just created. A failure never undoes the project.
+
+    Returns a note for the user when the MOU did not go out, else None.
+    """
+    try:
+        sent = _email_mou(db, project, user)
+    except Exception as exc:  # noqa: BLE001 - the project is saved; report, do not fail the request
+        db.rollback()
+        reason = exc.detail if isinstance(exc, HTTPException) else "the email could not be sent"
+        if not isinstance(exc, HTTPException):
+            logger.exception("Client MOU email failed for project %s", project.id)
+        log_action(db, user, "Client MOU not sent on project creation", "Project", project.id,
+                   f"{project.code}: {reason}")
+        db.commit()
+        return f"The project is saved, but its MOU was not sent: {reason} Send it from the project page."
+    if not sent.emailed:
+        return "The project is saved, but its MOU was not emailed because email is not set up. Send it from the project page."
+    return None
+
+
+def _email_mou(db: Session, project: Project, user: User) -> MouSent:
+    """Email the project's MOU to the client and its CC list, record when, and audit it. Commits."""
+    pdf = render_client_mou_pdf(project)
+    to_email, cc = mou_recipients(project)
+    emailed = send_client_mou_email(project, pdf)
+    if emailed:
+        project.mou_sent_at = utcnow()
+    action = "Emailed client MOU" if emailed else "Client MOU email not sent (email not set up)"
+    log_action(db, user, action, "Project", project.id, f"{project.code} to {to_email}")
+    db.commit()
+    return MouSent(to_email=to_email, cc=cc, emailed=emailed)
 
 
 @router.get("/{project_id}", response_model=ProjectDetail)
@@ -378,14 +418,5 @@ def send_client_mou(
     db: Session = Depends(get_db),
     user: User = Depends(require_roles(*EDIT_ROLES)),
 ):
-    """Email the MOU to the client, copying its CC addresses. Only ever sent on request."""
-    project = _load(db, project_id)
-    pdf = render_client_mou_pdf(project)
-    to_email, cc = mou_recipients(project)
-    emailed = send_client_mou_email(project, pdf)
-    if emailed:
-        project.mou_sent_at = utcnow()
-    action = "Emailed client MOU" if emailed else "Client MOU email not sent (email not set up)"
-    log_action(db, user, action, "Project", project.id, f"{project.code} to {to_email}")
-    db.commit()
-    return MouSent(to_email=to_email, cc=cc, emailed=emailed)
+    """Email the MOU to the client, copying its CC addresses. Also sent once when the project is created."""
+    return _email_mou(db, _load(db, project_id), user)

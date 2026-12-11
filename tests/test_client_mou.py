@@ -1,9 +1,9 @@
-"""Client MOU: generated from a project, downloaded or emailed to the client on request."""
+"""Client MOU: generated from a project, emailed to the client when the project is created, downloaded or resent on request."""
 
 import pytest
 
 from app.config import settings
-from app.models import Client, Project
+from app.models import AuditLog, Client, Project
 from app.services import client_mou
 from app.services.client_mou import legal_status, mou_annexure, mou_parties
 from tests.conftest import auth_header
@@ -108,3 +108,45 @@ def test_a_project_without_a_client_has_no_mou(client, users, project, db):
     res = client.post(f"/api/projects/{project['id']}/mou/send", headers=auth_header(users["manager"]))
     assert res.status_code == 400
     assert "client" in res.json()["detail"].lower()
+
+
+def _actions(db, project_id: int) -> list[str]:
+    return [a.action for a in db.query(AuditLog).filter(AuditLog.entity_type == "Project", AuditLog.entity_id == project_id)]
+
+
+def test_creating_a_project_emails_the_client_its_mou(client, users, client_row, vendors, db, monkeypatch):  # noqa: F811
+    sent = {}
+
+    def fake_send(**kwargs):
+        sent.update(kwargs)
+        return True
+
+    monkeypatch.setattr(client_mou, "send_email", fake_send)
+    res = create(client, users["manager"], project_body(client_row, vendors, contract_value=600000))
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["mou_sent_at"] is not None and body["mou_note"] is None
+    assert sent["to_email"] == "accounts@acme.example"
+    assert sent["attachments"][0][0] == "MOU-AXIS-Q4.pdf"
+    assert "Emailed client MOU" in _actions(db, body["id"])
+
+
+def test_creating_a_project_without_email_set_up_returns_a_note(client, users, client_row, vendors, db):  # noqa: F811
+    res = create(client, users["manager"], project_body(client_row, vendors))
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["mou_sent_at"] is None and "email is not set up" in body["mou_note"]
+    assert "Client MOU email not sent (email not set up)" in _actions(db, body["id"])
+
+
+def test_a_failed_mou_email_does_not_fail_project_creation(client, users, client_row, vendors, db, monkeypatch):  # noqa: F811
+    def broken_send(**kwargs):
+        raise OSError("SMTP down")
+
+    monkeypatch.setattr(client_mou, "send_email", broken_send)
+    res = create(client, users["manager"], project_body(client_row, vendors))
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["mou_sent_at"] is None and "MOU was not sent" in body["mou_note"]
+    assert db.get(Project, body["id"]) is not None
+    assert "Client MOU not sent on project creation" in _actions(db, body["id"])
