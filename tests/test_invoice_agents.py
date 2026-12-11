@@ -165,5 +165,5 @@ def test_general_edit_cannot_change_the_agent_on_an_issued_invoice(client, users
     b = referral_agent(db, name="Agent B")
     invoice_id = issued_invoice(client, users, client_row, agent_id=a.id, taxable=100)
     res = client.patch(f"/api/invoices/{invoice_id}", json={"agent_id": b.id}, headers=auth_header(users["ceo"]))
-    assert res.status_code == 400
+    assert res.status_code == 423
     assert res.json()["detail"] == "Use Change agent to change the agent on an issued invoice."

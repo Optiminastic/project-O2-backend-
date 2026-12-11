@@ -301,7 +301,7 @@ def update_invoice(
     new_lines = _edited_lines(db, inv, payload, incoming)
     if "agent_id" in incoming:
         if inv.invoice_number and incoming["agent_id"] != inv.agent_id:
-            raise HTTPException(400, invoice_agents.USE_CHANGE_AGENT)
+            raise HTTPException(423, invoice_agents.USE_CHANGE_AGENT)  # issued invoices are locked
         incoming["agent_id"] = resolve_agent_id(db, incoming["agent_id"])
     if incoming.get("proforma_date") is not None and incoming["proforma_date"] != inv.proforma_date:
         _checked_proforma_date(incoming["proforma_date"])
