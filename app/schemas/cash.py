@@ -77,6 +77,10 @@ class UpsCodeOut(BaseModel):
     needs_reconciliation: bool = False
     # What the vendor was paid on this code (released payouts); only for vendors in the cash settlement flow.
     paid_to_vendor: float | None = None
+    # Flow vendors only: gross already handed back on this code (the receipt cap is paid_to_vendor minus this),
+    # and the vendor's cash return fee percent.
+    gross_received: float | None = None
+    cash_return_fee_rate: float | None = None
 
 
 class CashAgentCreate(BaseModel):

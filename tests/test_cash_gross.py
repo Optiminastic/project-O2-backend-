@@ -81,3 +81,14 @@ def test_concurrent_receipts_cannot_pass_the_cap(client, users, db, client_row):
 
     res = run_while_locked(lock, request, meanwhile)
     assert res.status_code == 400  # 100.2 already handed over; another 100.2 passes 114.84
+
+
+def test_codes_show_the_gross_already_handed_back_for_flow_vendors(client, users, db, client_row):
+    v = participating_vendor(db)
+    code = code_for(v, client_row)
+    release_payout(db, v, code, 114.84)
+    agent = cash_agent(db, rate=0.2)
+    assert client.post("/api/cash", json=_receipt_body(db, v, code, agent, 50),
+                       headers=auth_header(users["manager"])).status_code == 201
+    row = next(c for c in client.get("/api/cash/codes", headers=auth_header(users["manager"])).json() if c["id"] == code)
+    assert (row["paid_to_vendor"], row["gross_received"], row["cash_return_fee_rate"]) == (114.84, 50.1, 1.4)

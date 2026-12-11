@@ -112,6 +112,9 @@ def ups_codes(
     rows = q.order_by(Project.id.desc(), ProjectVendorService.code).all()
     carried = cash_by_code(db, [r.id for r in rows])
     needing = cash_rules.codes_needing_reconciliation(db, [r.id for r in rows])
+    def in_flow(r: ProjectVendorService) -> bool:
+        return bool(r.project_vendor.vendor and r.project_vendor.vendor.in_cash_settlement)
+
     return [
         UpsCodeOut(
             id=r.id,
@@ -126,8 +129,10 @@ def ups_codes(
             cash_received=round(carried.get((r.id, CASH_IN), 0.0), 2),
             cash_paid=round(carried.get((r.id, CASH_OUT), 0.0), 2),
             needs_reconciliation=r.id in needing,
-            paid_to_vendor=(float(cash_rules.paid_to_vendor_on_code(db, r.id))
-                            if r.project_vendor.vendor and r.project_vendor.vendor.in_cash_settlement else None),
+            paid_to_vendor=float(cash_rules.paid_to_vendor_on_code(db, r.id)) if in_flow(r) else None,
+            gross_received=round(float(cash_rules.gross_received_on_code(db, r.id)), 2) if in_flow(r) else None,
+            cash_return_fee_rate=(float(r.project_vendor.vendor.cash_return_fee_rate)
+                                  if in_flow(r) and r.project_vendor.vendor.cash_return_fee_rate is not None else None),
         )
         for r in rows
     ]
