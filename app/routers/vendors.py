@@ -6,7 +6,6 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.routers.gst import purchase_gstin_problem
 from app.database import get_db
 from app.core.deps import get_current_user, require_roles
 from app.core.rbac import HISTORY_ROLES
@@ -323,11 +322,8 @@ def create_vendor_invoice(
     vendor = assert_visible(db.get(Vendor, payload.vendor_id), user)
     assignments = billable_assignments(db, vendor.id, [line.assignment_id for line in payload.lines])
     amount = round(sum(line.amount for line in payload.lines), 2)
+    # Whether the GSTIN was active and its returns filed is a warning (the GST check below), never a refusal.
     supplier_gstin = payload.supplier_gstin or vendor.gst_number
-    if supplier_gstin and payload.gst_rate > 0:
-        problem = purchase_gstin_problem(supplier_gstin)
-        if problem:
-            raise HTTPException(400, problem)
     is_interstate = is_interstate_supply(supplier_gstin, settings.company_gstin, payload.is_interstate)
     gst = compute_gst(amount, payload.gst_rate, is_interstate)
     section_key = payload.tds_section or vendor.default_tds_section or DEFAULT_VENDOR_TDS_SECTION
@@ -367,15 +363,18 @@ def create_vendor_invoice(
     db.add(inv)
     db.flush()
     log_action(db, user, "Recorded vendor invoice", "VendorInvoice", inv.id, inv.invoice_number)
-    _check_gst(db, user, inv)
+    _check_gst(db, user, inv, quick=True)
     db.commit()
     db.refresh(inv)
     return inv
 
 
-def _check_gst(db: Session, user: User, inv: VendorInvoice) -> None:
-    """Check the vendor's GSTIN and returns for the bill. A warning only: never refuses the bill."""
-    result = gst_compliance.check_invoice(db, inv)
+def _check_gst(db: Session, user: User, inv: VendorInvoice, quick: bool = False) -> None:
+    """Check the vendor's GSTIN and returns for the bill. A warning only: never refuses the bill.
+
+    While recording (``quick``) each Sandbox call has a short timeout; Re-check uses the full one.
+    """
+    result = gst_compliance.check_invoice(db, inv, quick=quick)
     if result:
         log_action(db, user, "Checked vendor GST compliance", "VendorInvoice", inv.id, result.status)
 

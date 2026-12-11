@@ -69,8 +69,8 @@ def forget_token() -> None:
         _token, _token_expires_at = None, 0.0
 
 
-def _post(path: str, payload: dict, token: str, params: dict | None) -> httpx.Response:
-    with httpx.Client(timeout=TIMEOUT_SECONDS, transport=_transport) as http:
+def _post(path: str, payload: dict, token: str, params: dict | None, timeout: float) -> httpx.Response:
+    with httpx.Client(timeout=timeout, transport=_transport) as http:
         return http.post(
             f"{settings.sandbox_api_url.rstrip('/')}{path}",
             json=payload,
@@ -79,12 +79,17 @@ def _post(path: str, payload: dict, token: str, params: dict | None) -> httpx.Re
         )
 
 
-def post(path: str, payload: dict, params: dict | None = None) -> tuple[int, dict]:
-    """POST to Sandbox with a valid token; the status code and the JSON body."""
+def post(
+    path: str, payload: dict, params: dict | None = None, timeout: float = TIMEOUT_SECONDS
+) -> tuple[int, dict]:
+    """POST to Sandbox with a valid token; the status code and the JSON body.
+
+    ``timeout`` bounds the request itself (a shorter one suits a check made while the user waits).
+    """
     try:
-        resp = _post(path, payload, _access_token(), params)
+        resp = _post(path, payload, _access_token(), params, timeout)
         if resp.status_code in AUTH_REFUSED:
-            resp = _post(path, payload, _access_token(renew=True), params)
+            resp = _post(path, payload, _access_token(renew=True), params, timeout)
         body = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
         raise SandboxError(f"Sandbox request to {path} failed: {type(exc).__name__}") from exc

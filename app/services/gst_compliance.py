@@ -64,6 +64,10 @@ NOT_IN_REGISTRY = "FO8000"
 NO_RETURNS_FILED = "RET13510"
 INVALID_PATTERN = 422
 
+# Recording a bill waits for the check, so each Sandbox call then gets a short timeout; a slow
+# answer leaves the check "unavailable" and the Re-check button runs it with the full timeout.
+QUICK_TIMEOUT_SECONDS = 5.0
+
 
 class ReturnPeriod(NamedTuple):
     """A GST return period: the month, or for a quarterly filer the quarter's last month."""
@@ -149,10 +153,10 @@ def _mock_answer(path: str, gstin: str, params: dict | None) -> tuple[int, dict]
     return 200, {**envelope, "data": {"data": {"EFiledlist": rows}}}
 
 
-def _ask(path: str, gstin: str, params: dict | None = None) -> tuple[int, dict]:
+def _ask(path: str, gstin: str, timeout: float, params: dict | None = None) -> tuple[int, dict]:
     if settings.sandbox_api_mock:
         return _mock_answer(path, gstin, params)
-    return sandbox_api.post(path, {"gstin": gstin}, params=params)
+    return sandbox_api.post(path, {"gstin": gstin}, params=params, timeout=timeout)
 
 
 def _registry_date(value) -> date | None:
@@ -168,9 +172,9 @@ class _Registry(NamedTuple):
     registered: bool = True
 
 
-def _registry_check(gstin: str, invoice_date: date) -> _Registry | None:
+def _registry_check(gstin: str, invoice_date: date, timeout: float) -> _Registry | None:
     """What is wrong with the GSTIN on the invoice date; None when the registry did not say."""
-    status_code, body = _ask(SEARCH_PATH, gstin)
+    status_code, body = _ask(SEARCH_PATH, gstin, timeout)
     if status_code == INVALID_PATTERN:
         return _Registry([f"GSTIN {gstin} is not a valid GSTIN"], registered=False)
     data = body.get("data") if isinstance(body.get("data"), dict) else {}
@@ -199,9 +203,9 @@ def _registry_problems(entry: dict, invoice_date: date) -> list[str]:
     return []
 
 
-def _filed_returns(gstin: str, financial_year: str) -> set[tuple[str, str]] | None:
+def _filed_returns(gstin: str, financial_year: str, timeout: float) -> set[tuple[str, str]] | None:
     """(period, return type) for each return filed in the year; None when unknown."""
-    status_code, body = _ask(TRACK_PATH, gstin, {"financial_year": financial_year})
+    status_code, body = _ask(TRACK_PATH, gstin, timeout, {"financial_year": financial_year})
     data = body.get("data") if isinstance(body.get("data"), dict) else {}
     error = data.get("error") if isinstance(data.get("error"), dict) else {}
     if status_code == 200 and error.get("error_code") == NO_RETURNS_FILED:
@@ -226,24 +230,27 @@ def _files_quarterly(filed: set[tuple[str, str]]) -> bool:
 class _Returns:
     """The vendor's filed returns, fetched once per financial year."""
 
-    def __init__(self, gstin: str):
+    def __init__(self, gstin: str, timeout: float):
         self.gstin = gstin
+        self.timeout = timeout
         self.by_year: dict[str, set[tuple[str, str]] | None] = {}
 
     def filed(self, periods: list[ReturnPeriod]) -> set[tuple[str, str]] | None:
         found: set[tuple[str, str]] = set()
         for year in sorted({p.financial_year for p in periods}):
             if year not in self.by_year:
-                self.by_year[year] = _filed_returns(self.gstin, year)
+                self.by_year[year] = _filed_returns(self.gstin, year, self.timeout)
             if self.by_year[year] is None:
                 return None
             found |= self.by_year[year]
         return found
 
 
-def _filing_problems(gstin: str, invoice_date: date, today: date) -> tuple[list[str], list[ReturnPeriod]] | None:
+def _filing_problems(
+    gstin: str, invoice_date: date, today: date, timeout: float
+) -> tuple[list[str], list[ReturnPeriod]] | None:
     """Returns not filed for the due periods, and the periods checked; None when unknown."""
-    returns = _Returns(gstin)
+    returns = _Returns(gstin, timeout)
     periods = due_periods(invoice_date, today, quarterly=False)
     filed = returns.filed(periods)
     if filed is None:
@@ -262,15 +269,17 @@ def _filing_problems(gstin: str, invoice_date: date, today: date) -> tuple[list[
 
 # ---------- the check ----------
 
-def check_gstin(gstin: str, invoice_date: date, today: date) -> GstCheck:
+def check_gstin(
+    gstin: str, invoice_date: date, today: date, timeout: float = sandbox_api.TIMEOUT_SECONDS
+) -> GstCheck:
     """Whether the vendor's GSTIN was active on the invoice date and its returns are filed."""
     if not is_configured():
         return GstCheck(STATUS_UNAVAILABLE, "Check unavailable: the Sandbox GST check is not set up.")
     try:
-        registry = _registry_check(gstin, invoice_date)
+        registry = _registry_check(gstin, invoice_date, timeout)
         if registry is not None and not registry.registered:
             return GstCheck(STATUS_WARNING, f"{registry.problems[0]}.")
-        filing = _filing_problems(gstin, invoice_date, today)
+        filing = _filing_problems(gstin, invoice_date, today, timeout)
     except sandbox_api.SandboxError as exc:
         log.warning("Vendor GST check skipped: %s", exc)
         return GstCheck(STATUS_UNAVAILABLE, "Check unavailable: Sandbox did not answer. Try again shortly.")
@@ -286,15 +295,19 @@ def check_gstin(gstin: str, invoice_date: date, today: date) -> GstCheck:
     return GstCheck(STATUS_OK, f"GSTIN active on the invoice date; GSTR-1 and GSTR-3B filed for {checked}.")
 
 
-def check_invoice(db: Session, invoice: VendorInvoice, today: date | None = None) -> GstCheck | None:
+def check_invoice(
+    db: Session, invoice: VendorInvoice, today: date | None = None, quick: bool = False
+) -> GstCheck | None:
     """Check the GSTIN on the vendor invoice and save the outcome on it (the caller commits).
 
+    ``quick`` (while a bill is being recorded) uses QUICK_TIMEOUT_SECONDS per Sandbox call.
     None, and nothing saved, when the invoice carries no GSTIN.
     """
     gstin = (invoice.vendor_gstin or "").strip().upper()
     if not gstin:
         return None
-    result = check_gstin(gstin, invoice.invoice_date, today or business_date())
+    timeout = QUICK_TIMEOUT_SECONDS if quick else sandbox_api.TIMEOUT_SECONDS
+    result = check_gstin(gstin, invoice.invoice_date, today or business_date(), timeout)
     invoice.gst_check_status = result.status
     invoice.gst_check_message = result.message
     invoice.gst_checked_at = utcnow()

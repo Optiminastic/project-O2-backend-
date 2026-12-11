@@ -311,3 +311,12 @@ def test_the_check_uses_the_invoice_date(client, users, vendor, sandbox):
     sandbox.search = registry(sts="Cancelled", cxdt=month_start.strftime("%d/%m/%Y"))
     res = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)])
     assert "inactive on invoice date" in res.json()["gst_check_message"]
+
+
+def test_recording_a_bill_uses_the_short_timeout_and_recheck_the_full_one(client, users, vendor, sandbox):
+    inv_id = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)]).json()["id"]
+    on_create = calls_to(sandbox, gst_compliance.SEARCH_PATH)[-1]
+    assert on_create.extensions["timeout"]["read"] == gst_compliance.QUICK_TIMEOUT_SECONDS
+    client.post(f"/api/vendors/invoices/{inv_id}/gst-check", headers=auth_header(users["exec"]))
+    on_recheck = calls_to(sandbox, gst_compliance.SEARCH_PATH)[-1]
+    assert on_recheck.extensions["timeout"]["read"] == sandbox_api.TIMEOUT_SECONDS
