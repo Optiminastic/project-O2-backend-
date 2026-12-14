@@ -63,9 +63,10 @@ class Settings(BaseSettings):
     company_bank_branch: str = "SakiNaka Branch"
     # Who signs the client MOU for us, and where clients send legal notices.
     company_legal_status: str = "Private Limited"
-    company_signatory_name: str = "Sakshi Jain"
-    company_signatory_designation: str = "Chief Financial Officer - CFO"
-    company_signatory_email: str = "sakshi@optiminastic.com"
+    # The MOU is signed by the Head of Finance by default.
+    company_signatory_name: str = "Daval Patel"
+    company_signatory_designation: str = "Head of Finance"
+    company_signatory_email: str = "daval@optiminastic.com"
     company_legal_email: str = "legal@optiminastic.com"
     # Add Optiminastic's standard service list to the catalogue once, at startup.
     seed_service_catalogue: bool = True

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 class HandoverCreate(BaseModel):
     agent_id: int
-    amount: Decimal = Field(gt=0, le=1_000_000_000, max_digits=18, decimal_places=6)
+    amount: Decimal = Field(gt=0, le=1_000_000_000, max_digits=18, decimal_places=2)  # rupees and paise
     handover_date: date
     received_by: str = Field(min_length=1, max_length=160)
 

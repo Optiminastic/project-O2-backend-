@@ -29,14 +29,14 @@ def _correct(client, user, entry_id, gross, fee, reason="Agent slip shows 113.24
 
 def test_correction_saves_values_and_an_immutable_record(client, users, db, client_row):
     entry_id, code, *_ = _older_receipt(client, users, db, client_row)
-    res = _correct(client, users["manager"], entry_id, "113.236473", "0.226473")
+    res = _correct(client, users["manager"], entry_id, "113.24", "0.23")
     assert res.status_code == 200, res.text
     db.expire_all()
     row = db.get(CashEntry, entry_id)
-    assert row.gross_amount == Decimal("113.236473")
+    assert row.gross_amount == Decimal("113.24")
     record = db.query(CashReceiptCorrection).filter_by(cash_entry_id=entry_id).one()
     assert (record.old_gross_amount, record.new_gross_amount, record.old_commission_amount, record.new_commission_amount) == (
-        None, Decimal("113.236473"), Decimal("0.230000"), Decimal("0.226473"))
+        None, Decimal("113.24"), Decimal("0.230000"), Decimal("0.23"))
     assert record.reason == "Agent slip shows 113.24"
 
 
@@ -49,7 +49,7 @@ def test_gross_must_equal_received_plus_fee(client, users, db, client_row):
 
 def test_correction_unblocks_the_code(client, users, db, client_row):
     entry_id, code, v, agent = _older_receipt(client, users, db, client_row, amount=50)
-    _correct(client, users["manager"], entry_id, "50.100200", "0.100200")
+    _correct(client, users["manager"], entry_id, "50.10", "0.10")
     body = {"direction": "IN", "entry_date": str(business_date()), "amount": 10, "assignment_ids": [code],
             "cash_agent_id": agent.id, "vendor_id": v.id}
     assert client.post("/api/cash", json=body, headers=auth_header(users["manager"])).status_code == 201
@@ -57,21 +57,21 @@ def test_correction_unblocks_the_code(client, users, db, client_row):
 
 def test_only_older_receipts_can_be_corrected(client, users, db, client_row):
     entry_id, *_ = _older_receipt(client, users, db, client_row)
-    _correct(client, users["manager"], entry_id, "113.236473", "0.226473")
-    again = _correct(client, users["manager"], entry_id, "113.236473", "0.226473")
+    _correct(client, users["manager"], entry_id, "113.24", "0.23")
+    again = _correct(client, users["manager"], entry_id, "113.24", "0.23")
     assert again.status_code == 400
     assert again.json()["detail"] == "Only an older receipt without a gross amount can be corrected. Void and replace it instead."
 
 
 def test_finance_executive_cannot_correct(client, users, db, client_row):
     entry_id, *_ = _older_receipt(client, users, db, client_row)
-    assert _correct(client, users["exec"], entry_id, "113.236473", "0.226473").status_code == 403
+    assert _correct(client, users["exec"], entry_id, "113.24", "0.23").status_code == 403
 
 
 def test_a_voided_receipt_cannot_be_corrected(client, users, db, client_row):
     entry_id, *_ = _older_receipt(client, users, db, client_row)
     assert client.post(f"/api/cash/{entry_id}/void", json={"reason": "wrong"}, headers=auth_header(users["manager"])).status_code == 200
-    res = _correct(client, users["manager"], entry_id, "113.236473", "0.226473")
+    res = _correct(client, users["manager"], entry_id, "113.24", "0.23")
     assert res.status_code == 400
     assert "already voided" in res.json()["detail"]
 
@@ -82,7 +82,7 @@ def test_a_receipt_from_a_vendor_outside_the_flow_cannot_be_corrected(client, us
     v.bill_share_rate = None
     v.cash_return_fee_rate = None
     db.commit()
-    res = _correct(client, users["manager"], entry_id, "113.236473", "0.226473")
+    res = _correct(client, users["manager"], entry_id, "113.24", "0.23")
     assert res.status_code == 400
     assert res.json()["detail"] == NOT_IN_FLOW
     db.expire_all()
@@ -90,3 +90,8 @@ def test_a_receipt_from_a_vendor_outside_the_flow_cannot_be_corrected(client, us
     assert row.gross_amount is None
     assert float(row.commission_amount) == 0.23
     assert db.query(CashReceiptCorrection).filter_by(cash_entry_id=entry_id).count() == 0
+
+
+def test_correction_amounts_have_at_most_two_decimals(client, users, db, client_row):
+    entry_id, *_ = _older_receipt(client, users, db, client_row)
+    assert _correct(client, users["manager"], entry_id, "113.236473", "0.226473").status_code == 422

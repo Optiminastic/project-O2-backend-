@@ -12,6 +12,7 @@ from app.core.deps import require_roles
 from app.core.rbac import NON_EXEC
 from app.models import Client, ClientInvoice, ClientTdsCertificate, Form26asDeductor, Form26asStatement, VendorInvoice, Payment, User
 from app.routers.vendors import DOCUMENT_TYPES, MAX_DOCUMENT_BYTES
+from app.schemas.fields import Money
 from app.schemas.misc import PaymentReceiptOut
 from app.schemas.taxation import (
     CertificateIn,
@@ -221,7 +222,7 @@ async def upload_client_tds_certificate(
     quarter: int = Form(...),
     certificate_number: str = Form(...),
     certificate_date: date = Form(...),
-    tds_amount: float = Form(...),
+    tds_amount: Money = Form(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     user: User = Depends(require_roles(*NON_EXEC)),

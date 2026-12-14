@@ -4,14 +4,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.schemas.fields import Name, Percent, Phone
+from app.schemas.fields import Name, Percent, Phone, PositiveMoney
 from app.schemas.invoice_agent import Reasoned
 
 
 class CashEntryCreate(BaseModel):
     direction: Literal["IN", "OUT"]
     entry_date: date
-    amount: float = Field(gt=0, le=1_000_000_000)
+    amount: PositiveMoney  # rupees and paise: at most 2 decimal places
     # UPS codes (project vendor service ids); the amount is divided equally over them.
     assignment_ids: list[int] = Field(min_length=1, max_length=100)
     # The cash agent who carried the cash, for both directions.
@@ -121,5 +121,5 @@ class CashMonthOut(BaseModel):
 
 
 class ReceiptCorrection(Reasoned):
-    gross_amount: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
-    commission_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=6)
+    gross_amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    commission_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
