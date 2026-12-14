@@ -268,6 +268,13 @@ NEVER_A_TOOL = {
     ("post", "/api/projects/{project_id}/settlement/finalize"),
     ("post", "/api/projects/{project_id}/settlement/reopen"),
     ("post", "/api/approvals/{approval_id}/ceo"),  # kept for older clients; decide_approval covers it
+    # Tax checks: a re-check calls a paid API, and a 26AS is a PDF a person uploads and reviews.
+    ("post", "/api/vendors/invoices/{invoice_id}/gst-check"),
+    ("get", "/api/taxation/form-26as"),
+    ("post", "/api/taxation/form-26as"),
+    ("get", "/api/taxation/form-26as/{statement_id}/reconciliation"),
+    ("get", "/api/taxation/form-26as/{statement_id}/file"),
+    ("delete", "/api/taxation/form-26as/{statement_id}"),
 }
 
 

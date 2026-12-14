@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError, InternalError, ProgrammingError
 from app.models import ApprovalStatus, AuditLog, PaymentApproval, UserRole
 from app.models.approval import PayoutStageApproval
 from app.services.approval import CEO_SIGNOFF_THRESHOLD, STAGE_CEO, STAGE_CFO, STAGE_HEAD_OF_FINANCE, required_stages
-from tests.approval_helpers import approve_all_stages
+from tests.approval_helpers import approve_all_stages, second_head_of_finance
 from tests.conftest import _make_user, auth_header
 
 BELOW_THRESHOLD = 999_999.99
@@ -16,8 +16,10 @@ AT_THRESHOLD = 1_000_000
 
 
 def raise_payout(client, users, amount) -> dict:
+    # Raised by another Finance Manager, so the standard manager can sign the Head of Finance stage
+    # (whoever raised a payout cannot sign that stage: maker-checker).
     res = client.post("/api/approvals", json={"payee_name": "Quanta Labs", "amount": amount},
-                      headers=auth_header(users["manager"]))
+                      headers=auth_header(second_head_of_finance()))
     assert res.status_code == 201, res.text
     return res.json()
 
@@ -357,7 +359,9 @@ def test_payouts_in_any_stage_count_as_pending_on_the_dashboard(client, users):
     second = raise_payout(client, users, BELOW_THRESHOLD)
     submit(client, users, second["id"])
     decide(client, users["manager"], second["id"])
-    summary = client.get("/api/dashboard/summary", headers=auth_header(users["ceo"])).json()
+    # A Finance Executive signs no stage, so their queue lists every pending payout
+    # (approvers see only their own stage: tests/test_dashboard_approvals.py).
+    summary = client.get("/api/dashboard/summary", headers=auth_header(users["exec"])).json()
     assert summary["pending_approvals"] == 2
     assert {a["status"] for a in summary["approvals_queue"]} == {
         "Submitted for Head of Finance Approval", "Submitted for CFO Approval",
