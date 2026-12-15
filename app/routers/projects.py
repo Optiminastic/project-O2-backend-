@@ -1,5 +1,3 @@
-import logging
-
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
@@ -34,7 +32,6 @@ from app.services.invoice_workflow import format_inr
 from app.services.work_order import render_work_order_pdf, work_order_filename
 
 router = APIRouter(prefix="/projects", tags=["projects"])
-logger = logging.getLogger(__name__)
 
 # Creating or changing a project commits spending, so executives can only view.
 EDIT_ROLES = NON_EXEC
@@ -179,10 +176,8 @@ def create_project(
     db.flush()
     log_action(db, user, "Created project", "Project", project.id, f"{project.code} {project.title}")
     db.commit()
-    mou_note = _send_mou_on_create(db, _load(db, project.id), user)
-    detail = _detail(db, _load(db, project.id), user)
-    detail.mou_note = mou_note
-    return detail
+    # The MOU is sent from step 3 of the New project form, once vendors are assigned.
+    return _detail(db, _load(db, project.id), user)
 
 
 # The audit entry for each outcome of an MOU email.
@@ -191,55 +186,6 @@ MOU_AUDIT_ACTIONS = {
     MouDelivery.NOT_SET_UP: "Client MOU email not sent (email not set up)",
     MouDelivery.FAILED: "Client MOU email failed to send",
 }
-# What the user is told on create when the MOU did not go out.
-MOU_CREATE_NOTES = {
-    MouDelivery.NOT_SET_UP: (
-        "The project is saved, but its MOU was not emailed because email is not set up. Send it from the project page."
-    ),
-    MouDelivery.FAILED: (
-        "The project is saved, but sending its MOU email failed. Try sending it again from the project page."
-    ),
-}
-MOU_SENT_NOT_RECORDED_NOTE = (
-    "The project is saved and its MOU was emailed to the client, but the time it was sent could not be recorded."
-)
-
-
-def _send_mou_on_create(db: Session, project: Project, user: User) -> str | None:
-    """Email the client its MOU for a project just created. A failure never undoes the project.
-
-    Returns a note for the user when the MOU did not go out (or went out but was not recorded), else None.
-    """
-    try:
-        delivery, to_email, _ = _deliver_mou(project)
-    except Exception as exc:  # noqa: BLE001 - the project is saved; report, do not fail the request
-        reason = exc.detail if isinstance(exc, HTTPException) else "the email could not be sent"
-        if not isinstance(exc, HTTPException):
-            logger.exception("Client MOU email failed for project %s", project.id)
-        _audit_mou_not_sent(db, project, user, reason)
-        return f"The project is saved, but its MOU was not sent: {reason} Send it from the project page."
-    try:
-        _record_mou(db, project, user, delivery, to_email)
-    except Exception:  # noqa: BLE001 - the email's outcome stands even if saving its record fails
-        db.rollback()
-        logger.exception("Recording the client MOU email failed for project %s", project.id)
-        if delivery == MouDelivery.SENT:
-            return MOU_SENT_NOT_RECORDED_NOTE
-    return MOU_CREATE_NOTES.get(delivery)
-
-
-def _audit_mou_not_sent(db: Session, project: Project, user: User, reason: str) -> None:
-    """Audit an MOU that could not be sent on create. Best effort: never fails the request."""
-    try:
-        db.rollback()
-        log_action(db, user, "Client MOU not sent on project creation", "Project", project.id,
-                   f"{project.code}: {reason}")
-        db.commit()
-    except Exception:  # noqa: BLE001
-        db.rollback()
-        logger.exception("Auditing the unsent client MOU failed for project %s", project.id)
-
-
 def _deliver_mou(project: Project) -> tuple[MouDelivery, str, list[str]]:
     """Render the project's MOU and email it to the client and its CC list. Writes nothing."""
     pdf = render_client_mou_pdf(project)

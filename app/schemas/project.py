@@ -217,8 +217,6 @@ class ProjectDetail(ProjectOut):
     client_invoices: list[ProjectClientInvoiceOut]
     # When the client MOU was last emailed; null if it never was.
     mou_sent_at: datetime | None = None
-    # Only on create: why the MOU was not emailed to the client, if it was not.
-    mou_note: str | None = None
 
 
 class MouSent(BaseModel):
