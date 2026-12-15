@@ -28,6 +28,8 @@ from app.services.work_order import pdf_money
 BLANK = ""
 MISSING = "-"
 FILL_IN_LINE = "_" * 30
+# The client side is represented by its signatory, who signs the MOU.
+CLIENT_REPRESENTATIVE = "Signatory"
 GST_RATE = 18
 PAYMENT_DAYS = 7
 LATE_INTEREST_RATE = 24
@@ -68,7 +70,7 @@ def mou_parties(project: Project) -> tuple[list[tuple[str, str]], list[tuple[str
         ("Company name", name),
         ("Legal status", legal_status(name)),
         ("Address", client.billing_address or MISSING),
-        ("Represented by", BLANK),
+        ("Represented by", CLIENT_REPRESENTATIVE),
         ("Contact number", client.phone or MISSING),
         ("Email address", client.email),
         ("GST number", client.gst_number or MISSING),

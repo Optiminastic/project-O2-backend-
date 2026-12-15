@@ -46,6 +46,7 @@ def test_parties_carry_the_client_and_our_signatory(db, project, client_row):
     assert ("Contact number", "9820000000") in client_side
     assert ("GST number", "27BBBBB1111B1Z5") in client_side
     assert ("MSME certificate", "-") in client_side
+    assert ("Represented by", "Signatory") in client_side
     assert ("Company name", settings.company_legal_name) in agency_side
     assert ("Represented by", settings.company_signatory_name) in agency_side
 
