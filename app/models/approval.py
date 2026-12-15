@@ -136,9 +136,10 @@ for _stmt in insert_only_trigger(_stage_table.name):
 
 
 def _attach_last_paid_at() -> None:
-    """``VendorInvoice.last_paid_at``: when the latest released payout covering the bill went out.
+    """``VendorInvoice.last_paid_at`` and ``amount_paid``: when the latest released payout covering
+    the bill went out, and the total paid on it by released payouts (0 until the first one).
 
-    A correlated subquery, so listing bills stays one query. Defined here because it needs both
+    Correlated subqueries, so listing bills stays one query. Defined here because they need both
     the bill and the payout tables.
     """
     from sqlalchemy import func, select  # noqa: PLC0415
@@ -149,6 +150,17 @@ def _attach_last_paid_at() -> None:
     VendorInvoice.last_paid_at = column_property(
         select(func.max(PaymentApproval.released_at))
         .join(PayoutAllocation, PayoutAllocation.approval_id == PaymentApproval.id)
+        .where(
+            PayoutAllocation.vendor_invoice_id == VendorInvoice.id,
+            PaymentApproval.status.in_((ApprovalStatus.PAYMENT_RELEASED, ApprovalStatus.PAYMENT_VERIFIED)),
+        )
+        .correlate_except(PaymentApproval, PayoutAllocation)
+        .scalar_subquery(),
+        deferred=False,
+    )
+    VendorInvoice.amount_paid = column_property(
+        select(func.coalesce(func.sum(PayoutAllocation.amount), 0.0))
+        .join(PaymentApproval, PayoutAllocation.approval_id == PaymentApproval.id)
         .where(
             PayoutAllocation.vendor_invoice_id == VendorInvoice.id,
             PaymentApproval.status.in_((ApprovalStatus.PAYMENT_RELEASED, ApprovalStatus.PAYMENT_VERIFIED)),

@@ -140,6 +140,11 @@ def test_a_rejected_payment_frees_the_bill_again(client, users, vendor):
 
 def test_releasing_a_payment_marks_the_bills_paid(client, users, vendor, db):
     a = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)]).json()
+    assert a["amount_paid"] == 0
+
+    def paid_so_far():
+        rows = client.get("/api/vendors/invoices/all", headers=auth_header(users["exec"])).json()
+        return next(r["amount_paid"] for r in rows if r["id"] == a["id"])
 
     def pay(amount, utr):
         p = payout(client, users["manager"], vendor.id, [a["id"]], amount).json()
@@ -148,10 +153,18 @@ def test_releasing_a_payment_marks_the_bills_paid(client, users, vendor, db):
                           headers=auth_header(users["manager"]))
         assert res.status_code == 200, res.text
 
+    # A payment raised but not yet released does not count as paid.
+    pending = payout(client, users["manager"], vendor.id, [a["id"]], 1000).json()
+    assert paid_so_far() == 0
+    client.post(f"/api/approvals/{pending['id']}/submit", headers=auth_header(users["manager"]))
+    client.post(f"/api/approvals/{pending['id']}/decide", json={"approve": False, "comment": "Not now"},
+                headers=auth_header(second_head_of_finance()))
     pay(5000, "UTR1001")
+    assert paid_so_far() == 5000
     db.expire_all()
     assert db.get(VendorInvoice, a["id"]).status == InvoiceStatus.PARTIALLY_PAID
     pay(6600, "UTR1002")
+    assert paid_so_far() == 11600
     db.expire_all()
     assert db.get(VendorInvoice, a["id"]).status == InvoiceStatus.FULLY_PAID
     job = client.get(f"/api/vendors/{vendor.id}/assignments", headers=auth_header(users["exec"])).json()[0]

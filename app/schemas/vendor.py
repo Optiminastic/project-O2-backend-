@@ -311,8 +311,10 @@ class VendorInvoiceOut(BaseModel):
     net_payable: float
     commission_rate: float = 0.0
     commission_amount: float = 0.0
-    # What the vendor is paid: net payable less Optiminastic's commission.
+    # What the vendor is owed: the net payable (the commission is recorded, not kept back).
     amount_payable: float = 0.0
+    # Paid so far by released outward payments; 0 until the first one goes out.
+    amount_paid: float = 0.0
     document_name: str | None = None
     supplier_name: str | None = None
     supplier_address: str | None = None
