@@ -380,6 +380,9 @@ VENDOR_PAYOUTS = (
     """,
     # Bills from before commissions: the vendor is paid the whole net payable.
     "UPDATE vendor_invoices SET amount_payable = net_payable - commission_amount WHERE amount_payable = 0 AND net_payable > 0",
+    # The commission is no longer kept back: unpaid bills pay the vendor the whole net payable.
+    # Bills with a payment released keep what they had, so nothing already paid is reopened.
+    "UPDATE vendor_invoices SET amount_payable = net_payable WHERE status = 'PENDING' AND amount_payable < net_payable",
     "ALTER TABLE payment_approvals ADD COLUMN IF NOT EXISTS vendor_id INTEGER REFERENCES vendors(id)",
     "CREATE INDEX IF NOT EXISTS ix_payment_approvals_vendor_id ON payment_approvals (vendor_id)",
     """
