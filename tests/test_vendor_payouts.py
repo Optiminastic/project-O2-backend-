@@ -48,13 +48,13 @@ def payout(client, user, vendor_id, invoice_ids, amount, split=None):
 
 # ---------- commission ----------
 
-def test_commission_is_kept_back_from_the_payout_not_the_tax(client, users, vendor):
+def test_commission_is_recorded_but_not_kept_back_from_the_payout(client, users, vendor):
     res = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)])
     assert res.status_code == 201, res.text
     b = res.json()
-    # GST and TDS stay on the vendor's full bill.
+    # GST and TDS stay on the vendor's full bill, and the vendor is paid the whole net payable.
     assert (b["gst_amount"], b["tds_amount"], b["net_payable"]) == (1800, 200, 11600)
-    assert (b["commission_rate"], b["commission_amount"], b["amount_payable"]) == (10, 1000, 10600)
+    assert (b["commission_rate"], b["commission_amount"], b["amount_payable"]) == (10, 1000, 11600)
 
 
 def test_commission_can_be_changed_on_one_bill(client, users, vendor):
@@ -114,13 +114,13 @@ def test_payment_over_several_bills_is_split_equally_by_service_line(client, use
 
 
 def test_payment_cannot_exceed_what_the_selected_bills_still_owe(client, users, vendor):
-    a = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)]).json()  # 10,600 payable
-    res = payout(client, users["manager"], vendor.id, [a["id"]], 10600.01)
+    a = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)]).json()  # 11,600 payable
+    res = payout(client, users["manager"], vendor.id, [a["id"]], 11600.01)
     assert res.status_code == 400 and "more than" in res.json()["detail"]
     assert payout(client, users["manager"], vendor.id, [a["id"]], 6000).status_code == 201
-    # 6,000 is already on its way: only 4,600 is left.
-    assert payout(client, users["manager"], vendor.id, [a["id"]], 4601).status_code == 400
-    assert payout(client, users["manager"], vendor.id, [a["id"]], 4600).status_code == 201
+    # 6,000 is already on its way: only 5,600 is left.
+    assert payout(client, users["manager"], vendor.id, [a["id"]], 5601).status_code == 400
+    assert payout(client, users["manager"], vendor.id, [a["id"]], 5600).status_code == 201
     assert payout(client, users["manager"], vendor.id, [a["id"]], 1).status_code == 400
 
 
@@ -151,11 +151,11 @@ def test_releasing_a_payment_marks_the_bills_paid(client, users, vendor, db):
     pay(5000, "UTR1001")
     db.expire_all()
     assert db.get(VendorInvoice, a["id"]).status == InvoiceStatus.PARTIALLY_PAID
-    pay(5600, "UTR1002")
+    pay(6600, "UTR1002")
     db.expire_all()
     assert db.get(VendorInvoice, a["id"]).status == InvoiceStatus.FULLY_PAID
     job = client.get(f"/api/vendors/{vendor.id}/assignments", headers=auth_header(users["exec"])).json()[0]
-    assert (job["invoice_status"], job["paid"]) == ("Partly invoiced", 10600)
+    assert (job["invoice_status"], job["paid"]) == ("Partly invoiced", 11600)
 
 
 def test_a_job_shows_when_it_was_last_paid(client, users, vendor, db):

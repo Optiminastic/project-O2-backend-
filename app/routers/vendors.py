@@ -353,13 +353,12 @@ def create_vendor_invoice(
     )
     inv.tds_amount = compute_tds(inv.invoice_amount, inv.tds_rate, inv.tds_applicable)
     inv.net_payable = vendor_net_payable(inv.invoice_amount, inv.gst_amount, inv.tds_amount)
-    # Optiminastic's commission is a share of the bill before GST, kept back from the payout.
+    # Optiminastic's commission is a share of the bill before GST. It is recorded on the bill
+    # but no longer kept back: the vendor is paid the full net payable.
     inv.commission_rate = vendor.commission_rate if payload.commission_rate is None else payload.commission_rate
     assert_bill_commission_allowed(vendor, inv.commission_rate)
     inv.commission_amount = round(inv.invoice_amount * inv.commission_rate / 100, 2)
-    if inv.commission_amount > inv.net_payable:
-        raise HTTPException(400, "The commission is more than the vendor's net payable on this invoice.")
-    inv.amount_payable = round(inv.net_payable - inv.commission_amount, 2)
+    inv.amount_payable = inv.net_payable
     db.add(inv)
     db.flush()
     log_action(db, user, "Recorded vendor invoice", "VendorInvoice", inv.id, inv.invoice_number)

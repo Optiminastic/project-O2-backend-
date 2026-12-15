@@ -1,7 +1,7 @@
 """Vendor payouts: paying vendor bills, split equally over their service lines.
 
-What a vendor is owed on a bill is its ``amount_payable`` (net payable less
-Optiminastic's commission). A bill with several service lines (UPS codes)
+What a vendor is owed on a bill is its ``amount_payable``: the net payable
+(amount + GST - TDS). Optiminastic's commission is recorded but not kept back. A bill with several service lines (UPS codes)
 owes each line its share of that, in proportion to the line's amount.
 
 A payout names a vendor, the bills it pays and an amount. The amount cannot be
