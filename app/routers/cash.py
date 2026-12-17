@@ -12,7 +12,7 @@ from app.core.money import HUNDRED, dec, rate
 from app.core.period import Period, month_period
 from app.core.rbac import HISTORY_ROLES, NON_EXEC
 from app.database import get_db
-from app.models import AgentCashHandover, ClientInvoice, InvoiceStatus, Project, ProjectVendor, ProjectVendorService, User, UserRole, Vendor
+from app.models import Agent, AgentCashHandover, ClientInvoice, InvoiceStatus, Project, ProjectVendor, ProjectVendorService, User, UserRole, Vendor
 from app.models.cash import CASH_IN, CASH_OUT, CashAgent, CashEntry, CashEntryLine
 from app.schemas.cash import (
     CashAgentCreate,
@@ -22,6 +22,7 @@ from app.schemas.cash import (
     CashEntryOut,
     CashLineOut,
     CashMonthOut,
+    PayeeAgentOut,
     ReceiptCorrection,
     UpsCodeOut,
 )
@@ -55,6 +56,7 @@ def _out(entry: CashEntry, replaced_by_id: int | None = None) -> CashEntryOut:
         entry_date=entry.entry_date,
         amount=entry.amount,
         cash_agent_id=entry.cash_agent_id,
+        agent_id=entry.agent_id,
         agent_name=agent_name,
         commission_rate=entry.commission_rate or 0.0,
         commission_amount=entry.commission_amount or 0.0,
@@ -146,6 +148,14 @@ def ups_codes(
 # ---------- Cash agents ----------
 
 
+@router.get("/payee-agents", response_model=list[PayeeAgentOut])
+def payee_agents(db: Session = Depends(get_db), _: User = Depends(require_roles(*RECORD_ROLES))):
+    """The agents (from the Agents page) cash can be paid out to: active, not the in-house one."""
+    rows = (db.query(Agent).filter(Agent.is_active.is_(True), Agent.is_house.is_(False))
+            .order_by(Agent.business_name).all())
+    return [PayeeAgentOut(id=a.id, name=a.business_name, commission_rate=a.commission_rate or 0.0) for a in rows]
+
+
 @router.get("/agents", response_model=list[CashAgentOut])
 def cash_agents(db: Session = Depends(get_db), _: User = Depends(require_roles(*RECORD_ROLES))):
     """Every cash agent, Group Co first, then active ones by name."""
@@ -219,6 +229,18 @@ def _cash_agent(db: Session, agent_id: int) -> CashAgent:
     return agent
 
 
+def _payee_agent(db: Session, agent_id: int) -> Agent:
+    """The agent (from the Agents page) cash is paid out to: active, and never the in-house one."""
+    agent = db.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(404, "Agent not found")
+    if agent.is_house:
+        raise HTTPException(400, f"{agent.business_name} is the in-house agent; cash is not paid out to it.")
+    if not agent.is_active:
+        raise HTTPException(400, f"{agent.business_name} is inactive, so cash cannot be paid out to them.")
+    return agent
+
+
 def _receipt_vendor(db: Session, payload: CashEntryCreate, codes: list[ProjectVendorService]) -> Vendor | None:
     """A cash receipt names the vendor the cash came from, and only that vendor's UPS codes."""
     if payload.direction == CASH_OUT:
@@ -281,7 +303,8 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
         raise HTTPException(404, "UPS code not found")
     assert_not_finalized(db, project_ids)
     replaced = cash_rules.check_replacement(db, payload.replaces_entry_id, payload.direction)
-    agent = _cash_agent(db, payload.cash_agent_id)
+    payee = _payee_agent(db, payload.agent_id) if payload.agent_id is not None else None
+    agent = _cash_agent(db, payload.cash_agent_id) if payload.cash_agent_id is not None else None
     vendor = _receipt_vendor(db, payload, codes)
 
     by_id = {c.id: c for c in codes}
@@ -309,13 +332,15 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
         commission_amount = round(float(gross - received), 2)
     else:
         _check_within_ups_amount(db, payload.direction, shares, by_id)
-        commission_amount = round(amount * agent.commission_rate / 100, 2)
+        # Paid straight to an agent: no one carried it, so there is no carrying commission.
+        commission_amount = round(amount * agent.commission_rate / 100, 2) if agent else 0.0
     entry = CashEntry(
         direction=payload.direction,
         entry_date=payload.entry_date,
         amount=amount,
-        cash_agent_id=agent.id,
-        commission_rate=agent.commission_rate,
+        cash_agent_id=agent.id if agent else None,
+        agent_id=payee.id if payee else None,
+        commission_rate=agent.commission_rate if agent else 0.0,
         commission_amount=commission_amount,
         gross_amount=gross,
         vendor_id=vendor.id if vendor else None,
@@ -328,7 +353,7 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
     db.flush()
     what = f"Recorded cash received from {vendor.business_name}" if vendor else "Recorded cash paid out"
     codes_text = ", ".join(by_id[a].code for a in payload.assignment_ids)
-    log_action(db, user, what, "CashEntry", entry.id, f"₹{entry.amount:,.2f} through {agent.name} on {codes_text}"
+    log_action(db, user, what, "CashEntry", entry.id, f"₹{entry.amount:,.2f} {f'through {agent.name}' if agent else f'to {payee.business_name}'} on {codes_text}"
                + (f" (gross ₹{gross:,.2f})" if gross is not None else "")
                + (f" replacing #{replaced.id}" if replaced else ""))
     db.commit()

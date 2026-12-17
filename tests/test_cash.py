@@ -225,3 +225,22 @@ def test_ups_codes_are_listed_with_the_cash_they_carry(client, users, db, client
     vendor_id = _vendor_of(db, codes[1])
     only = client.get(f"/api/cash/codes?vendor_id={vendor_id}", headers=h).json()
     assert [r["id"] for r in only] == [codes[1]]
+
+
+def test_cash_paid_out_goes_to_an_agent_from_the_agents_page(client, users, db, client_row):
+    codes = _codes(db, client_row, 1)
+    h = auth_header(users["exec"])
+    agent = Agent(business_name="Sharma Referrals", commission_rate=4, is_active=True)
+    db.add(agent)
+    db.commit()
+    listed = client.get("/api/cash/payee-agents", headers=h).json()
+    assert "Sharma Referrals" in [a["name"] for a in listed]
+    body = {"direction": "OUT", "entry_date": str(business_date()), "amount": 500, "assignment_ids": codes, "agent_id": agent.id}
+    res = client.post("/api/cash", json=body, headers=h)
+    assert res.status_code == 201, res.text
+    # Paid straight to the agent: no carrying commission.
+    assert (res.json()["agent_name"], res.json()["agent_id"], res.json()["commission_amount"]) == ("Sharma Referrals", agent.id, 0)
+    # Not both agents, and a receipt still needs its cash agent.
+    assert client.post("/api/cash", json={**body, "cash_agent_id": _cash_agent(db).id}, headers=h).status_code == 422
+    assert client.post("/api/cash", json={**_receipt(db, codes, _cash_agent(db, name="R2"), 10), "cash_agent_id": None},
+                       headers=h).status_code == 422

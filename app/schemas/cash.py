@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.fields import Name, Percent, Phone, PositiveMoney
 from app.schemas.invoice_agent import Reasoned
@@ -14,8 +14,10 @@ class CashEntryCreate(BaseModel):
     amount: PositiveMoney  # rupees and paise: at most 2 decimal places
     # UPS codes (project vendor service ids); the amount is divided equally over them.
     assignment_ids: list[int] = Field(min_length=1, max_length=100)
-    # The cash agent who carried the cash, for both directions.
-    cash_agent_id: int
+    # Cash receipt: the cash agent who carried the cash. Cash paid out: the agent (from the Agents
+    # page) it was paid to; older clients may still name a cash agent instead.
+    cash_agent_id: int | None = None
+    agent_id: int | None = None
     # Cash receipt only: the vendor the cash came from. Every UPS code must be that vendor's.
     vendor_id: int | None = None
     note: str | None = Field(None, max_length=2000)
@@ -28,6 +30,14 @@ class CashEntryCreate(BaseModel):
         if len(set(v)) != len(v):
             raise ValueError("Each UPS code can be chosen once")
         return v
+
+    @model_validator(mode="after")
+    def _one_agent(self) -> "CashEntryCreate":
+        if self.direction == "IN" and (self.cash_agent_id is None or self.agent_id is not None):
+            raise ValueError("A cash receipt names the cash agent who carried it.")
+        if self.direction == "OUT" and (self.cash_agent_id is None) == (self.agent_id is None):
+            raise ValueError("Cash paid out names the agent it was paid to.")
+        return self
 
 
 class CashLineOut(BaseModel):
@@ -44,6 +54,8 @@ class CashEntryOut(BaseModel):
     entry_date: date
     amount: float
     cash_agent_id: int | None
+    # The agent (from the Agents page) cash was paid out to, when it was.
+    agent_id: int | None = None
     # The cash agent's name, or the referral agent's on an entry made before cash agents.
     agent_name: str | None
     commission_rate: float
@@ -89,6 +101,14 @@ class UpsCodeOut(BaseModel):
     payable_less_commission: float = 0.0
     # Cash received so far plus the agents' commission on it: what counts against that limit.
     received_with_commission: float = 0.0
+
+
+class PayeeAgentOut(BaseModel):
+    """An agent from the Agents page that cash can be paid out to."""
+
+    id: int
+    name: str
+    commission_rate: float
 
 
 class CashAgentCreate(BaseModel):
