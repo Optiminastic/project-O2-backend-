@@ -24,6 +24,7 @@ from app.models import (
     ProjectVendorService,
     User,
     Vendor,
+    VendorInvoice,
     VendorInvoiceLine,
 )
 from app.models.cash import CASH_IN
@@ -129,6 +130,28 @@ def paid_to_vendor_on_code(db: Session, assignment_id: int) -> Decimal:
         .all()
     )
     return sum((dec(a) for (a,) in amounts), Decimal(0))
+
+
+def net_paid_less_commission_on_code(db: Session, assignment_id: int) -> Decimal:
+    """Released payouts on the code's bill lines, less the vendor's commission on what was paid.
+
+    Each payment carries its bill's commission in proportion: amount x (1 - commission / net payable).
+    So a bill of 11,600 net payable with a 1,000 commission, paid in full, gives 10,600.
+    """
+    rows = (
+        db.query(PayoutAllocation.amount, VendorInvoice.commission_amount, VendorInvoice.net_payable)
+        .join(VendorInvoiceLine, PayoutAllocation.line_id == VendorInvoiceLine.id)
+        .join(VendorInvoice, VendorInvoiceLine.vendor_invoice_id == VendorInvoice.id)
+        .join(PaymentApproval, PayoutAllocation.approval_id == PaymentApproval.id)
+        .filter(VendorInvoiceLine.assignment_id == assignment_id, PaymentApproval.status.in_(PAID_STATUSES))
+        .all()
+    )
+    total = Decimal(0)
+    for paid, commission, net_payable in rows:
+        if not net_payable:
+            continue
+        total += dec(paid) * (Decimal(1) - dec(commission or 0) / dec(net_payable))
+    return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def gross_received_on_code(db: Session, assignment_id: int) -> Decimal:

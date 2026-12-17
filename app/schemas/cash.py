@@ -81,6 +81,8 @@ class UpsCodeOut(BaseModel):
     # and the vendor's cash return fee percent.
     gross_received: float | None = None
     cash_return_fee_rate: float | None = None
+    # Released payouts on this code less the vendor's commission on them: the cash to come back.
+    net_paid_less_commission: float = 0.0
 
 
 class CashAgentCreate(BaseModel):

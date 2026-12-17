@@ -273,3 +273,23 @@ def test_an_unverified_vendor_cannot_be_paid(client, users, db):
     plain = client.post("/api/approvals", headers=auth_header(users["manager"]),
                         json={"payee_name": "New Studio", "amount": 500, "vendor_invoice_id": b["id"]})
     assert plain.status_code == 400
+
+
+def test_cash_codes_show_net_paid_less_commission(client, users, vendor):
+    code_id = assignment_for(vendor.id)
+    a = bill(client, users["exec"], vendor.id, [(code_id, 10000)]).json()  # 11,600 net payable, 1,000 commission
+
+    def shown():
+        rows = client.get(f"/api/cash/codes?vendor_id={vendor.id}", headers=auth_header(users["exec"])).json()
+        return next(r["net_paid_less_commission"] for r in rows if r["id"] == code_id)
+
+    def pay(amount, utr):
+        p = payout(client, users["manager"], vendor.id, [a["id"]], amount).json()
+        approve_all_stages(client, users, p["id"])
+        client.post(f"/api/approvals/{p['id']}/release", json={"payment_reference": utr}, headers=auth_header(users["manager"]))
+
+    assert shown() == 0  # nothing paid yet
+    pay(5800, "UTR2001")  # half the bill carries half the commission
+    assert shown() == 5300
+    pay(5800, "UTR2002")
+    assert shown() == 10600

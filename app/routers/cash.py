@@ -133,6 +133,7 @@ def ups_codes(
             gross_received=round(float(cash_rules.gross_received_on_code(db, r.id)), 2) if in_flow(r) else None,
             cash_return_fee_rate=(float(r.project_vendor.vendor.cash_return_fee_rate)
                                   if in_flow(r) and r.project_vendor.vendor.cash_return_fee_rate is not None else None),
+            net_paid_less_commission=float(cash_rules.net_paid_less_commission_on_code(db, r.id)),
         )
         for r in rows
     ]
