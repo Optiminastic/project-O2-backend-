@@ -81,9 +81,14 @@ class UpsCodeOut(BaseModel):
     # and the vendor's cash return fee percent.
     gross_received: float | None = None
     cash_return_fee_rate: float | None = None
-    # The vendor's bills on this code, with GST and after TDS, less the vendor's commission.
-    # Cash received on the code may go up to this, or to its amount if that is higher.
+    # The vendor's bills on this code with GST and after TDS, the vendor's commission on them, and
+    # the two subtracted: what comes back. A receipt's gross (cash + agent commission) may go up to
+    # that, or to the code's amount if that is higher.
+    vendor_payable: float = 0.0
+    vendor_commission: float = 0.0
     payable_less_commission: float = 0.0
+    # Cash received so far plus the agents' commission on it: what counts against that limit.
+    received_with_commission: float = 0.0
 
 
 class CashAgentCreate(BaseModel):

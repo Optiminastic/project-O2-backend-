@@ -37,7 +37,7 @@ router = APIRouter(prefix="/cash", tags=["cash"])
 RECORD_ROLES = (*NON_EXEC, UserRole.FINANCE_EXECUTIVE)
 # A rupee amount within half a paisa is the same amount.
 PAISA_TOLERANCE = 0.005
-DIRECTION_NOUN = {CASH_IN: "cash received", CASH_OUT: "cash paid out"}
+DIRECTION_NOUN = {CASH_IN: "cash received with the agent's commission", CASH_OUT: "cash paid out"}
 
 
 def split_equally(amount: float, count: int) -> list[float]:
@@ -115,6 +115,7 @@ def ups_codes(
     def in_flow(r: ProjectVendorService) -> bool:
         return bool(r.project_vendor.vendor and r.project_vendor.vendor.in_cash_settlement)
 
+    owed = {r.id: cash_rules.payable_and_commission_on_code(db, r.id) for r in rows}
     return [
         UpsCodeOut(
             id=r.id,
@@ -133,7 +134,10 @@ def ups_codes(
             gross_received=round(float(cash_rules.gross_received_on_code(db, r.id)), 2) if in_flow(r) else None,
             cash_return_fee_rate=(float(r.project_vendor.vendor.cash_return_fee_rate)
                                   if in_flow(r) and r.project_vendor.vendor.cash_return_fee_rate is not None else None),
-            payable_less_commission=float(cash_rules.payable_less_commission_on_code(db, r.id)),
+            vendor_payable=float(owed[r.id][0]),
+            vendor_commission=float(owed[r.id][1]),
+            payable_less_commission=float(owed[r.id][0] - owed[r.id][1]),
+            received_with_commission=float(cash_rules.receipts_with_commission_on_code(db, r.id)),
         )
         for r in rows
     ]
@@ -235,8 +239,9 @@ def _receipt_vendor(db: Session, payload: CashEntryCreate, codes: list[ProjectVe
 def _check_within_ups_amount(db: Session, direction: str, shares: dict[int, float], by_id: dict[int, ProjectVendorService]) -> None:
     """The cash on a UPS code, each way, can never go past the code's amount (its agreed cost).
 
-    Cash received may also go up to what the vendor's bills charge on the code with GST and after
-    TDS, less the vendor's commission, when that is higher.
+    For cash received the shares are gross (cash + the agent's commission), and the limit may also
+    be what the vendor's bills charge on the code with GST and after TDS, less the vendor's
+    commission, when that is higher.
     """
     carried = cash_by_code(db, list(shares))
     noun = DIRECTION_NOUN[direction]
@@ -245,12 +250,13 @@ def _check_within_ups_amount(db: Session, direction: str, shares: dict[int, floa
         limit = code.agreed_cost or 0.0
         if direction == CASH_IN:
             limit = max(limit, float(cash_rules.payable_less_commission_on_code(db, aid)))
-        before = carried.get((aid, direction), 0.0)
+        before = (float(cash_rules.receipts_with_commission_on_code(db, aid)) if direction == CASH_IN
+                  else carried.get((aid, direction), 0.0))
         if before + share > limit + PAISA_TOLERANCE:
             left = max(limit - before, 0.0)
             raise HTTPException(
                 400,
-                f"{code.code}: ₹{share:,.2f} more takes the {noun} to ₹{before + share:,.2f}, over its ₹{limit:,.2f} amount"
+                f"{code.code}: ₹{share:,.2f} more takes the {noun} to ₹{before + share:,.2f}, over its ₹{limit:,.2f} limit"
                 f" (₹{left:,.2f} left). Lower the amount or choose more UPS codes.",
             )
 
@@ -289,6 +295,17 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
         received = dec(amount)
         gross = cash_rules.gross_from_received(received, agent_rate)
         cash_rules.check_receipt_caps(db, {a: dec(x) for a, x in shares.items()}, gross, received, by_id)
+        commission_amount = round(float(gross - received), 2)
+    elif payload.direction == CASH_IN:
+        # The cash received plus the agent's commission is what the vendor paid back against the
+        # UPS codes: gross = received x 100 / (100 - agent rate).
+        agent_rate = rate(agent.commission_rate)
+        if agent_rate >= HUNDRED:
+            raise HTTPException(400, f"{agent.name} has a {agent_rate}% rate, so a gross amount cannot be worked out.")
+        received = dec(amount)
+        gross = cash_rules.gross_from_received(received, agent_rate)
+        scale = float(gross / received)
+        _check_within_ups_amount(db, payload.direction, {a: x * scale for a, x in shares.items()}, by_id)
         commission_amount = round(float(gross - received), 2)
     else:
         _check_within_ups_amount(db, payload.direction, shares, by_id)

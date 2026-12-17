@@ -132,11 +132,11 @@ def paid_to_vendor_on_code(db: Session, assignment_id: int) -> Decimal:
     return sum((dec(a) for (a,) in amounts), Decimal(0))
 
 
-def payable_less_commission_on_code(db: Session, assignment_id: int) -> Decimal:
-    """What the vendor's bills charge on the code, with GST and after TDS, less the vendor's commission.
+def payable_and_commission_on_code(db: Session, assignment_id: int) -> tuple[Decimal, Decimal]:
+    """What the vendor's bills charge on the code with GST and after TDS, and the vendor's commission on it.
 
-    Each bill line takes its share of the bill: line amount / bill amount x (net payable - commission).
-    So a bill of 11,600 net payable with a 1,000 commission on one code gives 10,600, paid or not.
+    Each bill line takes its share of the bill: line amount / bill amount. So a bill of 116 net payable
+    with a 1.4 commission on one code gives (116, 1.4): 114.6 is to come back, paid or not.
     """
     rows = (
         db.query(VendorInvoiceLine.amount, VendorInvoice.invoice_amount, VendorInvoice.net_payable, VendorInvoice.commission_amount)
@@ -144,11 +144,37 @@ def payable_less_commission_on_code(db: Session, assignment_id: int) -> Decimal:
         .filter(VendorInvoiceLine.assignment_id == assignment_id)
         .all()
     )
-    total = Decimal(0)
-    for line_amount, bill_amount, net_payable, commission in rows:
+    payable = commission = Decimal(0)
+    for line_amount, bill_amount, net_payable, bill_commission in rows:
         if not bill_amount:
             continue
-        total += dec(line_amount) / dec(bill_amount) * (dec(net_payable) - dec(commission or 0))
+        share = dec(line_amount) / dec(bill_amount)
+        payable += share * dec(net_payable)
+        commission += share * dec(bill_commission or 0)
+    cents = Decimal("0.01")
+    return payable.quantize(cents, rounding=ROUND_HALF_UP), commission.quantize(cents, rounding=ROUND_HALF_UP)
+
+
+def payable_less_commission_on_code(db: Session, assignment_id: int) -> Decimal:
+    payable, commission = payable_and_commission_on_code(db, assignment_id)
+    return payable - commission
+
+
+def receipts_with_commission_on_code(db: Session, assignment_id: int) -> Decimal:
+    """Cash received on the code plus the agent's commission on it: each live receipt's gross shared by
+    line amount. A receipt recorded before gross existed counts at its amount."""
+    rows = (
+        db.query(CashEntryLine.amount, CashEntry.amount, CashEntry.gross_amount)
+        .join(CashEntry, CashEntryLine.entry_id == CashEntry.id)
+        .filter(CashEntryLine.assignment_id == assignment_id, CashEntry.direction == CASH_IN, _active())
+        .all()
+    )
+    total = Decimal(0)
+    for line_amount, entry_amount, gross in rows:
+        if gross is None or not entry_amount:
+            total += dec(line_amount)
+        else:
+            total += Decimal(gross) * dec(line_amount) / dec(entry_amount)
     return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 

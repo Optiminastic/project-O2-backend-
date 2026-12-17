@@ -102,7 +102,8 @@ def test_cash_receipt_is_from_one_vendor_through_a_cash_agent(client, users, db,
     assert res.status_code == 201, res.text
     entry = res.json()
     assert [l["amount"] for l in entry["lines"]] == [500.5, 500.5]
-    assert entry["commission_amount"] == round(1001 * 2.5 / 100, 2)
+    # The agent's commission is on top of the cash: 1,001 / 97.5 x 100 - 1,001.
+    assert entry["commission_amount"] == round(1001 * 100 / 97.5 - 1001, 2)
     assert (entry["agent_name"], entry["vendor_name"]) == ("Rakesh", "Cash Vendor 0")
     # The agent's commission as it was when recorded.
     assert entry["commission_rate"] == 2.5
@@ -147,10 +148,11 @@ def test_cash_cannot_go_past_the_ups_amount_each_way(client, users, db, client_r
     codes = _codes(db, client_row, 1, agreed_cost=1000)
     agent = _cash_agent(db)
     h = auth_header(users["exec"])
-    assert client.post("/api/cash", json=_receipt(db, codes, agent, 600), headers=h).status_code == 201
-    over = client.post("/api/cash", json=_receipt(db, codes, agent, 401), headers=h)
+    # Receipts count with the agent's 2.5% on top: 585 received is 600.00 from the vendor.
+    assert client.post("/api/cash", json=_receipt(db, codes, agent, 585), headers=h).status_code == 201
+    over = client.post("/api/cash", json=_receipt(db, codes, agent, 391), headers=h)
     assert over.status_code == 400 and "₹400.00 left" in over.json()["detail"]
-    assert client.post("/api/cash", json=_receipt(db, codes, agent, 400), headers=h).status_code == 201
+    assert client.post("/api/cash", json=_receipt(db, codes, agent, 390), headers=h).status_code == 201
     # Cash paid out has its own limit on the same code.
     assert client.post("/api/cash", json=_outward(codes, agent, 1000), headers=h).status_code == 201
     assert client.post("/api/cash", json=_outward(codes, agent, 1), headers=h).status_code == 400
