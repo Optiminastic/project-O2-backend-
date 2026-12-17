@@ -275,21 +275,26 @@ def test_an_unverified_vendor_cannot_be_paid(client, users, db):
     assert plain.status_code == 400
 
 
-def test_cash_codes_show_net_paid_less_commission(client, users, vendor):
-    code_id = assignment_for(vendor.id)
-    a = bill(client, users["exec"], vendor.id, [(code_id, 10000)]).json()  # 11,600 net payable, 1,000 commission
+def test_cash_receipts_go_up_to_the_payable_less_commission(client, users, vendor, db):
+    from app.models import CashAgent
+
+    code_id = assignment_for(vendor.id, agreed_cost=10000)  # 10,000 before GST
+    h = auth_header(users["exec"])
 
     def shown():
-        rows = client.get(f"/api/cash/codes?vendor_id={vendor.id}", headers=auth_header(users["exec"])).json()
-        return next(r["net_paid_less_commission"] for r in rows if r["id"] == code_id)
+        rows = client.get(f"/api/cash/codes?vendor_id={vendor.id}", headers=h).json()
+        return next(r["payable_less_commission"] for r in rows if r["id"] == code_id)
 
-    def pay(amount, utr):
-        p = payout(client, users["manager"], vendor.id, [a["id"]], amount).json()
-        approve_all_stages(client, users, p["id"])
-        client.post(f"/api/approvals/{p['id']}/release", json={"payment_reference": utr}, headers=auth_header(users["manager"]))
+    assert shown() == 0  # no bill yet
+    bill(client, users["exec"], vendor.id, [(code_id, 10000)])  # 11,600 net payable, 1,000 commission
+    assert shown() == 10600  # with GST, after TDS, less commission; nothing paid yet
 
-    assert shown() == 0  # nothing paid yet
-    pay(5800, "UTR2001")  # half the bill carries half the commission
-    assert shown() == 5300
-    pay(5800, "UTR2002")
-    assert shown() == 10600
+    agent = CashAgent(name="Rakesh", phone="9810000000", commission_rate=0, is_active=True)
+    db.add(agent)
+    db.commit()
+    receipt = lambda amount: client.post("/api/cash", headers=h, json={
+        "direction": "IN", "entry_date": str(business_date()), "amount": amount, "assignment_ids": [code_id],
+        "cash_agent_id": agent.id, "vendor_id": vendor.id})
+    # Past the 10,000 amount before GST, up to 10,600.
+    assert receipt(10600.01).status_code == 400
+    assert receipt(10600).status_code == 201

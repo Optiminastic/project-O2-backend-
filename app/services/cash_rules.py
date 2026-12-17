@@ -132,25 +132,23 @@ def paid_to_vendor_on_code(db: Session, assignment_id: int) -> Decimal:
     return sum((dec(a) for (a,) in amounts), Decimal(0))
 
 
-def net_paid_less_commission_on_code(db: Session, assignment_id: int) -> Decimal:
-    """Released payouts on the code's bill lines, less the vendor's commission on what was paid.
+def payable_less_commission_on_code(db: Session, assignment_id: int) -> Decimal:
+    """What the vendor's bills charge on the code, with GST and after TDS, less the vendor's commission.
 
-    Each payment carries its bill's commission in proportion: amount x (1 - commission / net payable).
-    So a bill of 11,600 net payable with a 1,000 commission, paid in full, gives 10,600.
+    Each bill line takes its share of the bill: line amount / bill amount x (net payable - commission).
+    So a bill of 11,600 net payable with a 1,000 commission on one code gives 10,600, paid or not.
     """
     rows = (
-        db.query(PayoutAllocation.amount, VendorInvoice.commission_amount, VendorInvoice.net_payable)
-        .join(VendorInvoiceLine, PayoutAllocation.line_id == VendorInvoiceLine.id)
+        db.query(VendorInvoiceLine.amount, VendorInvoice.invoice_amount, VendorInvoice.net_payable, VendorInvoice.commission_amount)
         .join(VendorInvoice, VendorInvoiceLine.vendor_invoice_id == VendorInvoice.id)
-        .join(PaymentApproval, PayoutAllocation.approval_id == PaymentApproval.id)
-        .filter(VendorInvoiceLine.assignment_id == assignment_id, PaymentApproval.status.in_(PAID_STATUSES))
+        .filter(VendorInvoiceLine.assignment_id == assignment_id)
         .all()
     )
     total = Decimal(0)
-    for paid, commission, net_payable in rows:
-        if not net_payable:
+    for line_amount, bill_amount, net_payable, commission in rows:
+        if not bill_amount:
             continue
-        total += dec(paid) * (Decimal(1) - dec(commission or 0) / dec(net_payable))
+        total += dec(line_amount) / dec(bill_amount) * (dec(net_payable) - dec(commission or 0))
     return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 

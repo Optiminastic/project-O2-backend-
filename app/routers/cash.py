@@ -133,7 +133,7 @@ def ups_codes(
             gross_received=round(float(cash_rules.gross_received_on_code(db, r.id)), 2) if in_flow(r) else None,
             cash_return_fee_rate=(float(r.project_vendor.vendor.cash_return_fee_rate)
                                   if in_flow(r) and r.project_vendor.vendor.cash_return_fee_rate is not None else None),
-            net_paid_less_commission=float(cash_rules.net_paid_less_commission_on_code(db, r.id)),
+            payable_less_commission=float(cash_rules.payable_less_commission_on_code(db, r.id)),
         )
         for r in rows
     ]
@@ -233,12 +233,18 @@ def _receipt_vendor(db: Session, payload: CashEntryCreate, codes: list[ProjectVe
 
 
 def _check_within_ups_amount(db: Session, direction: str, shares: dict[int, float], by_id: dict[int, ProjectVendorService]) -> None:
-    """The cash on a UPS code, each way, can never go past the code's amount (its agreed cost)."""
+    """The cash on a UPS code, each way, can never go past the code's amount (its agreed cost).
+
+    Cash received may also go up to what the vendor's bills charge on the code with GST and after
+    TDS, less the vendor's commission, when that is higher.
+    """
     carried = cash_by_code(db, list(shares))
     noun = DIRECTION_NOUN[direction]
     for aid, share in shares.items():
         code = by_id[aid]
         limit = code.agreed_cost or 0.0
+        if direction == CASH_IN:
+            limit = max(limit, float(cash_rules.payable_less_commission_on_code(db, aid)))
         before = carried.get((aid, direction), 0.0)
         if before + share > limit + PAISA_TOLERANCE:
             left = max(limit - before, 0.0)
