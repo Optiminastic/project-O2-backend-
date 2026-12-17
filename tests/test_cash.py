@@ -101,9 +101,10 @@ def test_cash_receipt_is_from_one_vendor_through_a_cash_agent(client, users, db,
     res = client.post("/api/cash", json=_receipt(db, codes, agent, 1001), headers=auth_header(users["exec"]))
     assert res.status_code == 201, res.text
     entry = res.json()
-    assert [l["amount"] for l in entry["lines"]] == [500.5, 500.5]
-    # The agent's commission is on top of the cash: 1,001 / 97.5 x 100 - 1,001.
-    assert entry["commission_amount"] == round(1001 * 100 / 97.5 - 1001, 2)
+    # Whole rupees: the odd rupee goes to the first code.
+    assert [l["amount"] for l in entry["lines"]] == [501, 500]
+    # The agent's commission is on top of the cash, to the nearest rupee: 1,001 / 97.5 x 100 - 1,001 = 25.67.
+    assert entry["commission_amount"] == 26
     assert (entry["agent_name"], entry["vendor_name"]) == ("Rakesh", "Cash Vendor 0")
     # The agent's commission as it was when recorded.
     assert entry["commission_rate"] == 2.5
@@ -225,6 +226,16 @@ def test_ups_codes_are_listed_with_the_cash_they_carry(client, users, db, client
     vendor_id = _vendor_of(db, codes[1])
     only = client.get(f"/api/cash/codes?vendor_id={vendor_id}", headers=h).json()
     assert [r["id"] for r in only] == [codes[1]]
+
+
+def test_cash_is_recorded_to_the_nearest_rupee(client, users, db, client_row):
+    codes = _codes(db, client_row, 1)
+    h = auth_header(users["exec"])
+    agent = _cash_agent(db)
+    up = client.post("/api/cash", json=_receipt(db, codes, agent, 566.5), headers=h).json()
+    down = client.post("/api/cash", json=_receipt(db, codes, agent, 23.49), headers=h).json()
+    assert (up["amount"], down["amount"]) == (567, 23)
+    assert client.post("/api/cash", json=_receipt(db, codes, agent, 0.49), headers=h).status_code == 400
 
 
 def test_cash_paid_out_goes_to_an_agent_from_the_agents_page(client, users, db, client_row):

@@ -12,15 +12,14 @@ def _receipt(db, vendor, code, agent, amount):
 
 
 def test_agent_commission_is_added_on_top_of_the_cash_received(client, users, db, client_row):
-    # The user's example: 114.37 received through a 0.2% agent is 114.37 / 99.8 x 100 = 114.60 from the vendor.
+    # 1,000.40 received rounds to 1,000; through a 0.2% agent that is 1,000 / 99.8 x 100 = 1,002.00 from the vendor.
     v = plain_vendor(db)
     code = code_for(v, client_row, agreed_cost=10_000)
-    res = client.post("/api/cash", json=_receipt(db, v, code, cash_agent(db, rate=0.2), 114.37),
+    res = client.post("/api/cash", json=_receipt(db, v, code, cash_agent(db, rate=0.2), 1000.4),
                       headers=auth_header(users["manager"]))
     assert res.status_code == 201, res.text
     row = db.get(CashEntry, res.json()["id"])
-    assert round(float(row.gross_amount), 2) == 114.60
-    assert row.commission_amount == 0.23
+    assert (row.amount, float(row.gross_amount), row.commission_amount) == (1000, 1002, 2)
 
 
 def test_no_vendor_payout_needed(client, users, db, client_row):

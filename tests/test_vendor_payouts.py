@@ -296,5 +296,5 @@ def test_cash_receipts_go_up_to_the_payable_less_commission(client, users, vendo
         "direction": "IN", "entry_date": str(business_date()), "amount": amount, "assignment_ids": [code_id],
         "cash_agent_id": agent.id, "vendor_id": vendor.id})
     # Past the 10,000 amount before GST, up to 10,600.
-    assert receipt(10600.01).status_code == 400
+    assert receipt(10601).status_code == 400
     assert receipt(10600).status_code == 201

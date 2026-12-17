@@ -35,6 +35,11 @@ def pct(amount: Decimal, percent: Decimal) -> Decimal:
     return amount * percent / HUNDRED
 
 
+def to_rupee(value: Decimal) -> Decimal:
+    """The nearest whole rupee, halves up: cash is recorded in whole rupees."""
+    return value.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+
+
 def display(value: Decimal) -> Decimal:
     return value.quantize(_PAISA, rounding=ROUND_HALF_UP)
 

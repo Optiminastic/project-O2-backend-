@@ -8,7 +8,7 @@ from sqlalchemy import Date, cast, func
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import get_current_user, require_roles
-from app.core.money import HUNDRED, dec, rate
+from app.core.money import HUNDRED, dec, rate, to_rupee
 from app.core.period import Period, month_period
 from app.core.rbac import HISTORY_ROLES, NON_EXEC
 from app.database import get_db
@@ -39,6 +39,12 @@ RECORD_ROLES = (*NON_EXEC, UserRole.FINANCE_EXECUTIVE)
 # A rupee amount within half a paisa is the same amount.
 PAISA_TOLERANCE = 0.005
 DIRECTION_NOUN = {CASH_IN: "cash received with the agent's commission", CASH_OUT: "cash paid out"}
+
+
+def split_rupees(amount: float, count: int) -> list[float]:
+    """Whole-rupee ``amount`` in ``count`` equal whole-rupee shares; the first shares take any leftover rupees."""
+    base, extra = divmod(round(amount), count)
+    return [float(base + (1 if i < extra else 0)) for i in range(count)]
 
 
 def split_equally(amount: float, count: int) -> list[float]:
@@ -308,10 +314,19 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
     vendor = _receipt_vendor(db, payload, codes)
 
     by_id = {c.id: c for c in codes}
-    shares = dict(zip(payload.assignment_ids, split_equally(payload.amount, len(payload.assignment_ids))))
-    amount = round(payload.amount, 2)
+    in_flow = vendor is not None and vendor.in_cash_settlement
+    if in_flow:
+        # A cash-flow vendor's settlement matches its cash to the paisa, so it keeps paise.
+        amount = round(payload.amount, 2)
+        shares = dict(zip(payload.assignment_ids, split_equally(payload.amount, len(payload.assignment_ids))))
+    else:
+        # All other cash is recorded in whole rupees, rounded to the nearest; so are its shares and commission.
+        amount = float(to_rupee(dec(payload.amount)))
+        if amount <= 0:
+            raise HTTPException(400, "The amount rounds to ₹0. Cash is recorded to the nearest rupee.")
+        shares = dict(zip(payload.assignment_ids, split_rupees(amount, len(payload.assignment_ids))))
     gross: Decimal | None = None
-    if vendor is not None and vendor.in_cash_settlement:
+    if in_flow:
         agent_rate = rate(agent.commission_rate)
         if agent_rate >= HUNDRED:
             raise HTTPException(400, f"{agent.name} has a {agent_rate}% rate, so a gross amount cannot be worked out.")
@@ -326,14 +341,14 @@ def record_entry(payload: CashEntryCreate, db: Session = Depends(get_db), user: 
         if agent_rate >= HUNDRED:
             raise HTTPException(400, f"{agent.name} has a {agent_rate}% rate, so a gross amount cannot be worked out.")
         received = dec(amount)
-        gross = cash_rules.gross_from_received(received, agent_rate)
+        gross = received + to_rupee(cash_rules.gross_from_received(received, agent_rate) - received)
         scale = float(gross / received)
         _check_within_ups_amount(db, payload.direction, {a: x * scale for a, x in shares.items()}, by_id)
-        commission_amount = round(float(gross - received), 2)
+        commission_amount = float(gross - received)
     else:
         _check_within_ups_amount(db, payload.direction, shares, by_id)
         # Paid straight to an agent: no one carried it, so there is no carrying commission.
-        commission_amount = round(amount * agent.commission_rate / 100, 2) if agent else 0.0
+        commission_amount = float(to_rupee(dec(amount) * rate(agent.commission_rate) / HUNDRED)) if agent else 0.0
     entry = CashEntry(
         direction=payload.direction,
         entry_date=payload.entry_date,
