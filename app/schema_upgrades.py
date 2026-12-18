@@ -772,6 +772,33 @@ def backfill_house_agent_commission(engine: Engine) -> int:
         return conn.execute(text(HOUSE_AGENT_COMMISSION_BACKFILL)).rowcount
 
 
+# One-time access reset asked for on 18 Dec 2026: keep only this admin, who invites everyone again.
+ACCESS_RESET_JOB = "2026-12-18-keep-only-sakshi"
+ACCESS_RESET_KEEP_EMAIL = "sakshi@optiminastic.com"
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", None}
+
+
+def reset_access_once(engine: Engine, job: str = ACCESS_RESET_JOB, keep_email: str = ACCESS_RESET_KEEP_EMAIL) -> None:
+    """Once per database: make ``keep_email`` the only active user, as Admin/CEO (who invites people),
+    deactivate everyone else (their sessions stop working at once) and cancel pending invitations.
+    Users are deactivated, not deleted, so the records they made keep their names."""
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE IF NOT EXISTS one_time_jobs (name TEXT PRIMARY KEY, ran_at TIMESTAMPTZ NOT NULL DEFAULT now())"))
+        claimed = conn.execute(text("INSERT INTO one_time_jobs (name) VALUES (:job) ON CONFLICT DO NOTHING"), {"job": job}).rowcount
+        if not claimed:
+            return
+        kept = conn.execute(
+            text("UPDATE users SET role = 'ADMIN_CEO', is_active = true WHERE email = :email"), {"email": keep_email}
+        ).rowcount
+        if not kept:
+            logger.error("Access reset %s skipped: no user %s, so nobody was deactivated.", job, keep_email)
+            return
+        revoked = conn.execute(text("UPDATE users SET is_active = false WHERE email <> :email AND is_active"), {"email": keep_email}).rowcount
+        invites = conn.execute(text("UPDATE invitations SET status = 'REVOKED' WHERE status = 'PENDING'")).rowcount
+        logger.warning("Access reset %s: kept %s as Admin/CEO, deactivated %d users, revoked %d invitations.",
+                       job, keep_email, revoked, invites)
+
+
 def apply(engine: Engine) -> None:
     if engine.dialect.name != "postgresql":
         return
@@ -789,6 +816,8 @@ def apply(engine: Engine) -> None:
     if settings.seed_service_catalogue:
         _seed_service_catalogue(engine)
     _run(engine, AGENTS_BACKFILL)
+    if engine.url.host not in LOCAL_HOSTS:  # production only, never a local or test database
+        reset_access_once(engine)
 
 
 def _seed_service_catalogue(engine: Engine) -> None:

@@ -109,17 +109,26 @@ def accept_invite(token: str, payload: AcceptInviteRequest, db: Session = Depend
         raise HTTPException(status_code=400, detail="This invitation has already been used or revoked.")
     if _invite_expired(inv):
         raise HTTPException(status_code=400, detail="This invitation has expired. Ask for a new one.")
-    if db.query(User).filter(User.email == inv.email).first():
+    existing = db.query(User).filter(User.email == inv.email).first()
+    if existing is not None and existing.is_active:
         raise HTTPException(status_code=400, detail="An account with this email already exists.")
 
-    user = User(
-        name=(payload.name.strip() if payload.name and payload.name.strip() else inv.name),
-        email=inv.email,
-        hashed_password=hash_password(payload.password),
-        role=inv.role,
-        last_login_at=datetime.now(timezone.utc),
-    )
-    db.add(user)
+    name = payload.name.strip() if payload.name and payload.name.strip() else inv.name
+    if existing is not None:
+        # A deactivated member invited again: their account comes back with the new role and password.
+        user = existing
+        user.name, user.role, user.is_active = name, inv.role, True
+        user.hashed_password = hash_password(payload.password)
+        user.last_login_at = datetime.now(timezone.utc)
+    else:
+        user = User(
+            name=name,
+            email=inv.email,
+            hashed_password=hash_password(payload.password),
+            role=inv.role,
+            last_login_at=datetime.now(timezone.utc),
+        )
+        db.add(user)
     inv.status = InvitationStatus.ACCEPTED
     inv.accepted_at = datetime.now(timezone.utc)
     db.commit()

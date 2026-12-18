@@ -56,7 +56,7 @@ def _send(inv: Invitation, inviter: User) -> bool:
 
 @router.get("/members", response_model=list[TeamMemberOut])
 def members(db: Session = Depends(get_db), _: User = Depends(require_ceo)):
-    return db.query(User).order_by(User.created_at.asc()).all()
+    return db.query(User).filter(User.is_active.is_(True)).order_by(User.created_at.asc()).all()
 
 
 @router.get("/invitations", response_model=list[InviteOut])
@@ -70,7 +70,8 @@ def create_invitation(
     payload: InviteCreate, db: Session = Depends(get_db), ceo: User = Depends(require_ceo)
 ):
     email = normalize_workspace_email(payload.email)
-    if db.query(User).filter(User.email == email).first():
+    # A deactivated member can be invited again; accepting gives their account back.
+    if db.query(User).filter(User.email == email, User.is_active.is_(True)).first():
         raise HTTPException(status_code=400, detail="A member with this email already exists.")
 
     # Supersede any earlier pending invite to the same address.
