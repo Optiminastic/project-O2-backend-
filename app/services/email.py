@@ -63,6 +63,45 @@ def send_invite_email(
     return send_email(to_email=to_email, subject=subject, text=text, html=html)
 
 
+def send_password_reset_email(*, to_email: str, to_name: str, reset_url: str) -> bool:
+    """Send a "forgot password" link. Returns True only if actually sent over SMTP."""
+    minutes = settings.password_reset_expire_minutes
+    name = html_escape(to_name)
+    subject = "Reset your Project O2 password"
+    text = (
+        f"Hi {to_name},\n\n"
+        f"Someone asked to reset the password for your Project O2 account.\n\n"
+        f"Set a new password here:\n{reset_url}\n\n"
+        f"This link works once and expires in {minutes} minutes. "
+        f"If you didn't ask for this, ignore this email; your password stays the same.\n\n"
+        f"- Project O2"
+    )
+    html = f"""\
+<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:520px;margin:0 auto;color:#111">
+  <h2 style="font-weight:600;margin:0 0 4px">Reset your password</h2>
+  <p style="color:#555;margin:0 0 20px">Project O2, the finance workspace by Optiminastic.</p>
+  <p>Hi {name},</p>
+  <p>Someone asked to reset the password for your Project O2 account.</p>
+  <p style="margin:24px 0">
+    <a href="{reset_url}"
+       style="background:#111;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;display:inline-block">
+       Set a new password
+    </a>
+  </p>
+  <p style="color:#777;font-size:13px">Or paste this link into your browser:<br>
+    <a href="{reset_url}" style="color:#555">{reset_url}</a></p>
+  <p style="color:#999;font-size:12px;margin-top:24px">
+    This link works once and expires in {minutes} minutes. If you didn't ask for this, ignore this email;
+    your password stays the same.
+  </p>
+</div>"""
+
+    if not smtp_configured():
+        logger.warning("SMTP not configured, so the password reset email to %s was not sent.", to_email)
+        return False
+    return send_email(to_email=to_email, subject=subject, text=text, html=html)
+
+
 Attachment = tuple[str, bytes, str]  # (filename, content, MIME type such as "application/pdf")
 
 

@@ -70,6 +70,19 @@ class InvitePreviewOut(BaseModel):
     valid: bool
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    password: str = Field(min_length=8, max_length=128)
+
+
+class ResetPreviewOut(BaseModel):
+    valid: bool
+    email: str | None = None
+
+
 class AcceptInviteRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     name: str | None = Field(default=None, max_length=120)

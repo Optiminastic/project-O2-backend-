@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     smtp_reply_to: str = ""
     smtp_use_tls: bool = True
     invite_expire_hours: int = 168  # 7 days
+    password_reset_expire_minutes: int = 30
 
     # Supplier details printed on every proforma and tax invoice. A GST tax
     # invoice is invalid without the supplier's legal name and GSTIN, so issuing

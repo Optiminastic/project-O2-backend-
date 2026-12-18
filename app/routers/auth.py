@@ -1,15 +1,18 @@
-from datetime import datetime, timezone
+import hashlib
+import secrets
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.core import rate_limit
 from app.database import get_db
 from app.core.security import verify_password, create_access_token, hash_password
 from app.core.deps import get_current_user
 from app.core.workspace import normalize_workspace_email
-from app.models import User, UserRole, Invitation, InvitationStatus
+from app.models import User, UserRole, Invitation, InvitationStatus, PasswordReset
 from app.schemas.auth import (
     Token,
     UserOut,
@@ -17,7 +20,11 @@ from app.schemas.auth import (
     SignupStatusOut,
     InvitePreviewOut,
     AcceptInviteRequest,
+    ForgotPasswordRequest,
+    ResetPasswordRequest,
+    ResetPreviewOut,
 )
+from app.services.email import send_password_reset_email
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -136,3 +143,81 @@ def accept_invite(token: str, payload: AcceptInviteRequest, db: Session = Depend
 
     token_str = create_access_token(subject=user.email, role=user.role.value, name=user.name)
     return Token(access_token=token_str)
+
+
+# ---------- Forgot password ----------
+
+# One email per account per minute, however often the form is sent.
+RESET_EMAIL_GAP = timedelta(minutes=1)
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _reset_url(token: str) -> str:
+    return f"{settings.frontend_origin.split(',')[0].strip().rstrip('/')}/portal/reset-password?token={token}"
+
+
+def _live_reset(token: str, db: Session) -> PasswordReset | None:
+    """The reset for ``token`` if it is unused, unexpired and its user is still active."""
+    row = db.query(PasswordReset).filter(PasswordReset.token_hash == _hash_token(token)).first()
+    if row is None or row.used_at is not None:
+        return None
+    expires = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=timezone.utc)
+    if expires < datetime.now(timezone.utc):
+        return None
+    user = db.get(User, row.user_id)
+    return row if user is not None and user.is_active else None
+
+
+@router.post("/forgot-password", status_code=202)
+def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    """Email a one-time link to set a new password. The answer is the same whether or not the
+    email has an account, so the form cannot be used to find out who has one."""
+    done = {"detail": "If that email has an account, a link to reset the password is on its way."}
+    email = payload.email.strip().lower()
+    user = db.query(User).filter(User.email == email, User.is_active.is_(True)).first()
+    if user is None:
+        return done
+    now = datetime.now(timezone.utc)
+    recent = (
+        db.query(PasswordReset)
+        .filter(PasswordReset.user_id == user.id, PasswordReset.created_at > now - RESET_EMAIL_GAP)
+        .first()
+    )
+    if recent is not None:
+        return done
+    # A new link replaces any earlier one still unused.
+    db.query(PasswordReset).filter(PasswordReset.user_id == user.id, PasswordReset.used_at.is_(None)).update(
+        {PasswordReset.used_at: now}
+    )
+    token = secrets.token_urlsafe(32)
+    db.add(PasswordReset(
+        user_id=user.id,
+        token_hash=_hash_token(token),
+        expires_at=now + timedelta(minutes=settings.password_reset_expire_minutes),
+    ))
+    db.commit()
+    send_password_reset_email(to_email=user.email, to_name=user.name, reset_url=_reset_url(token))
+    return done
+
+
+@router.get("/reset-password/{token}", response_model=ResetPreviewOut)
+def reset_preview(token: str, db: Session = Depends(get_db)):
+    row = _live_reset(token, db)
+    return ResetPreviewOut(valid=row is not None, email=db.get(User, row.user_id).email if row else None)
+
+
+@router.post("/reset-password/{token}", response_model=Token)
+def reset_password(token: str, payload: ResetPasswordRequest, db: Session = Depends(get_db)):
+    row = _live_reset(token, db)
+    if row is None:
+        raise HTTPException(status_code=400, detail="This reset link is invalid, has expired or was already used. Ask for a new one.")
+    user = db.get(User, row.user_id)
+    user.hashed_password = hash_password(payload.password)
+    user.last_login_at = datetime.now(timezone.utc)
+    row.used_at = datetime.now(timezone.utc)
+    db.commit()
+    rate_limit.record_login_success(user.email)  # clear any lockout from the forgotten password
+    return Token(access_token=create_access_token(subject=user.email, role=user.role.value, name=user.name))

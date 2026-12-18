@@ -34,7 +34,7 @@ PUBLIC_AUTH_PER_IP = Limit(hits=20, window=15 * MINUTE)
 REQUESTS_PER_IP = Limit(hits=300, window=MINUTE)
 
 # Unauthenticated endpoints that create accounts or read invite tokens.
-PUBLIC_AUTH_PATHS = ("/auth/signup", "/auth/invite/")
+PUBLIC_AUTH_PATHS = ("/auth/signup", "/auth/invite/", "/auth/forgot-password", "/auth/reset-password/")
 
 
 class SlidingWindow:

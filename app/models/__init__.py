@@ -15,6 +15,7 @@ from app.models.enums import (
 )
 from app.models.user import User
 from app.models.invitation import Invitation
+from app.models.password_reset import PasswordReset
 from app.models.agent import Agent
 from app.models.service import Service
 from app.models.bank import CompanyBank
@@ -63,6 +64,7 @@ from app.models.assistant import (
 )
 
 __all__ = [
+    "PasswordReset",
     "AGENT_EVENT_CAPTURED",
     "AGENT_EVENT_CEO_CHANGE",
     "AGENT_EVENT_HISTORICAL",
