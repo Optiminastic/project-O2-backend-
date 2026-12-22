@@ -70,7 +70,7 @@ def test_finance_executive_cannot_correct(client, users, db, client_row):
 
 def test_a_voided_receipt_cannot_be_corrected(client, users, db, client_row):
     entry_id, *_ = _older_receipt(client, users, db, client_row)
-    assert client.post(f"/api/cash/{entry_id}/void", json={"reason": "wrong"}, headers=auth_header(users["manager"])).status_code == 200
+    assert client.post(f"/api/cash/{entry_id}/void", json={"reason": "wrong"}, headers=auth_header(users["ceo"])).status_code == 200
     res = _correct(client, users["manager"], entry_id, "113.24", "0.23")
     assert res.status_code == 400
     assert "already voided" in res.json()["detail"]

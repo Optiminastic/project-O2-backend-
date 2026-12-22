@@ -2,8 +2,9 @@
 
 The wording is Optiminastic's standard client MOU. The client's details come
 from the client record, ours from the settings, and Annexure 1 (the scope)
-from the project. It is emailed to the client once when the project is created,
-and the team can download or resend it from the project page.
+from the project. It is emailed from step 3 of the New project form, and the team
+can download or resend it from the project page, or remind the client to return
+every signed MOU at once from the client's MOU tab.
 """
 
 import io
@@ -215,10 +216,14 @@ def mou_filename(project: Project) -> str:
     return f"MOU-{project.code}.pdf"
 
 
-def mou_recipients(project: Project) -> tuple[str, list[str]]:
+def client_recipients(client: Client) -> tuple[str, list[str]]:
     """(to, cc): the client's official email, copied to its CC list."""
-    client = require_mou_client(project)
     return client.email, [e for e in (client.cc_emails or "").split(",") if e]
+
+
+def mou_recipients(project: Project) -> tuple[str, list[str]]:
+    """(to, cc) for a project's MOU: its client's official email and CC list."""
+    return client_recipients(require_mou_client(project))
 
 
 class MouDelivery(str, Enum):
@@ -257,4 +262,36 @@ def send_client_mou_email(project: Project, pdf: bytes) -> MouDelivery:
     if sent:
         return MouDelivery.SENT
     # send_email reports both cases as False; tell them apart for the user and the audit trail.
+    return MouDelivery.FAILED if smtp_configured() else MouDelivery.NOT_SET_UP
+
+
+def send_signed_mou_reminder(client: Client, projects: list[Project]) -> MouDelivery:
+    """Remind the client to sign and return the MOUs of ``projects``, each attached again."""
+    to_email, cc = client_recipients(client)
+    sender = require_company_name()
+    lines = [f"{p.code} - {p.title}" for p in projects]
+    subject = f"Reminder: signed MOU{'s' if len(projects) > 1 else ''} pending from {client.business_name}"
+    text = (
+        f"Dear {client.business_name},\n\n"
+        "This is a reminder to sign and return the Memorandum of Understanding for:\n"
+        + "".join(f"- {line}\n" for line in lines)
+        + f"\nThe MOUs are attached again. Please send the signed copies to {settings.company_signatory_email}.\n\n"
+        f"{settings.company_signatory_name}\n{settings.company_signatory_designation}\n{sender}"
+    )
+    e = escape
+    items = "".join(f"<li>{e(line)}</li>" for line in lines)
+    html = f"""\
+<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:520px;margin:0 auto;color:#111">
+  <h2 style="font-weight:600;margin:0 0 4px">Signed MOU reminder</h2>
+  <p style="color:#555;margin:0 0 20px">From {e(sender)}</p>
+  <p>Dear {e(client.business_name)},</p>
+  <p>This is a reminder to sign and return the Memorandum of Understanding for:</p>
+  <ul>{items}</ul>
+  <p>The MOUs are attached again. Please send the signed copies to {e(settings.company_signatory_email)}.</p>
+  <p>{e(settings.company_signatory_name)}<br>{e(settings.company_signatory_designation)}<br>{e(sender)}</p>
+</div>"""
+    attachments = [(mou_filename(p), render_client_mou_pdf(p), "application/pdf") for p in projects]
+    sent = send_email(to_email=to_email, subject=subject, text=text, html=html, cc=cc, attachments=attachments)
+    if sent:
+        return MouDelivery.SENT
     return MouDelivery.FAILED if smtp_configured() else MouDelivery.NOT_SET_UP

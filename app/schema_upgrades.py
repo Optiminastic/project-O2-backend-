@@ -742,6 +742,17 @@ PAYOUT_STAGES = (
     *insert_only_trigger("payout_stage_approvals"),
 )
 
+# Matches alembic revision f3a9c6e2d8b1 (payout approval table: OM, CM, Head of Finance, CFO,
+# Admin by amount). Existing payouts keep approval_scheme 1 and finish on the chain they started.
+APPROVAL_TABLE = (
+    "ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'COMPLIANCE_MANAGER'",
+    "ALTER TYPE approvalstatus ADD VALUE IF NOT EXISTS 'SUBMITTED_OM' BEFORE 'SUBMITTED_HOF'",
+    "ALTER TYPE approvalstatus ADD VALUE IF NOT EXISTS 'OM_REJECTED' BEFORE 'SUBMITTED_HOF'",
+    "ALTER TYPE approvalstatus ADD VALUE IF NOT EXISTS 'SUBMITTED_CM' BEFORE 'SUBMITTED_HOF'",
+    "ALTER TYPE approvalstatus ADD VALUE IF NOT EXISTS 'CM_REJECTED' BEFORE 'SUBMITTED_HOF'",
+    "ALTER TABLE payment_approvals ADD COLUMN IF NOT EXISTS approval_scheme INTEGER NOT NULL DEFAULT 1",
+)
+
 # The in-house agent earns no commission by fixed rule. Older issued invoices of that agent get
 # 0% and Rs 0, with one insert-only event and one audit entry each. Touches only invoices whose
 # rate is still null, so running it again changes nothing.
@@ -854,7 +865,7 @@ def apply(engine: Engine) -> None:
         + PROJECT_INVOICING + FORMS_PER_SHEET + COMPANY_BANKS + DATA_UPGRADES + COORDINATOR_ROLE + MULTI_INVOICE_RECEIPTS
         + VENDOR_GROUP_AND_TDS + E_INVOICE + VENDOR_MSME + PROJECT_VENDOR_SERVICES + VENDOR_PAYOUTS
         + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH + CLIENT_DOCUMENTS + CLIENT_PROPOSAL_DROPPED + CASH_AGENTS + TDS_CHECKS
-        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES + VENDOR_GST_CHECK + FORM_26AS,
+        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES + VENDOR_GST_CHECK + FORM_26AS + APPROVAL_TABLE,
     )
     _ensure_house_agent(engine)
     backfill_house_agent_commission(engine)

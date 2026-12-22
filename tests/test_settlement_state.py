@@ -92,7 +92,7 @@ def test_cash_changes_refused_while_finalized(client, users, db, client_row, cle
     _post(client, users["cfo"], project_id, "finalize")
     handovers = client.get(f"/api/projects/{project_id}/handovers", headers=auth_header(users["exec"])).json()
     res = client.post(f"/api/projects/{project_id}/handovers/{handovers[0]['id']}/void", json={"reason": "x"},
-                      headers=auth_header(users["manager"]))
+                      headers=auth_header(users["ceo"]))
     assert res.status_code == 409
 
 

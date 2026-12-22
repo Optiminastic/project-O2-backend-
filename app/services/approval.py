@@ -1,12 +1,20 @@
-"""Payout sign-off in stages, by amount (GST included).
+"""Payout sign-off in stages, by amount (GST included), following the approval table:
 
-* Under Rs 10 lakh: the Head of Finance (the FINANCE_MANAGER role), then the CFO.
-* Rs 10 lakh and over: the Head of Finance, then the CFO, then the CEO.
+    Amount                      Stages, in order (the last one is the final approver)
+    Up to Rs 1 lakh             OM
+    Above 1 lakh to 10 lakh     OM, CM
+    Above 10 lakh to 50 lakh    OM, CM, Head of Finance
+    Above 50 lakh to 1 crore    OM, CM, Head of Finance, CFO
+    Above 1 crore               OM, CM, Head of Finance, CFO, Admin
+
+OM is the COORDINATOR role, CM the COMPLIANCE_MANAGER, Head of Finance the FINANCE_MANAGER
+and Admin the ADMIN_CEO. Payouts submitted before this table (``approval_scheme`` 1) finish on
+the old chain: Head of Finance, then CFO, then the CEO from Rs 10 lakh.
 
 Stages go strictly in order, each only by its role, and one person signs at most one
-stage of a payout. Whoever raised the payout cannot sign its Head of Finance stage
-(maker-checker). Each sign-off is an insert-only ``PayoutStageApproval`` row plus an
-``ApprovalAction`` and an audit entry. Rejection at any stage sends the payout back to be
+stage of a payout. Whoever raised the payout cannot sign any stage of it (maker-checker; on the
+old chain, only its Head of Finance stage). Each sign-off is an insert-only ``PayoutStageApproval``
+row plus an ``ApprovalAction`` and an audit entry. Rejection at any stage sends the payout back to be
 resubmitted, which starts a new round from the first stage. After the last stage the payout
 is Payment Ready, exactly as after the single CEO sign-off it replaces.
 
@@ -24,12 +32,23 @@ from sqlalchemy.orm import Session
 from app.models import ApprovalAction, ApprovalStatus, PaymentApproval, PayoutStageApproval, User, UserRole
 from app.services.audit import log_action
 
-# From this amount (GST included) the CEO signs off as well.
+# Old chain (approval_scheme 1): from this amount (GST included) the CEO signs off as well.
 CEO_SIGNOFF_THRESHOLD = Decimal("1000000")  # Rs 10,00,000
+
+# Which approval table a round follows.
+SCHEME_OLD_CHAIN = 1
+SCHEME_APPROVAL_TABLE = 2
+CURRENT_SCHEME = SCHEME_APPROVAL_TABLE
+
+# The approval table's bands: up to each limit (inclusive), this many stages of TABLE_ORDER.
+LAKH = Decimal("100000")
+CRORE = Decimal("10000000")
 
 # Round 0: never submitted under staged approvals.
 LEGACY_ROUND = 0
 
+STAGE_OM = "om"
+STAGE_CM = "cm"
 STAGE_HEAD_OF_FINANCE = "head_of_finance"
 STAGE_CFO = "cfo"
 STAGE_CEO = "ceo"
@@ -41,7 +60,8 @@ STATE_REJECTED = "rejected"
 STATE_PENDING = "pending"
 
 RESUBMITTABLE = {
-    ApprovalStatus.DRAFT, ApprovalStatus.HOF_REJECTED, ApprovalStatus.CFO_REJECTED, ApprovalStatus.CEO_REJECTED,
+    ApprovalStatus.DRAFT, ApprovalStatus.OM_REJECTED, ApprovalStatus.CM_REJECTED, ApprovalStatus.HOF_REJECTED,
+    ApprovalStatus.CFO_REJECTED, ApprovalStatus.CEO_REJECTED,
 }
 
 
@@ -55,11 +75,17 @@ class Stage:
 
 
 STAGES: dict[str, Stage] = {
+    STAGE_OM: Stage(STAGE_OM, "OM", UserRole.COORDINATOR, ApprovalStatus.SUBMITTED_OM, ApprovalStatus.OM_REJECTED),
+    STAGE_CM: Stage(STAGE_CM, "CM", UserRole.COMPLIANCE_MANAGER, ApprovalStatus.SUBMITTED_CM,
+                    ApprovalStatus.CM_REJECTED),
     STAGE_HEAD_OF_FINANCE: Stage(STAGE_HEAD_OF_FINANCE, "Head of Finance", UserRole.FINANCE_MANAGER,
                                  ApprovalStatus.SUBMITTED_HOF, ApprovalStatus.HOF_REJECTED),
     STAGE_CFO: Stage(STAGE_CFO, "CFO", UserRole.CFO, ApprovalStatus.SUBMITTED_CFO, ApprovalStatus.CFO_REJECTED),
-    STAGE_CEO: Stage(STAGE_CEO, "CEO", UserRole.ADMIN_CEO, ApprovalStatus.SUBMITTED_CEO, ApprovalStatus.CEO_REJECTED),
+    STAGE_CEO: Stage(STAGE_CEO, "Admin", UserRole.ADMIN_CEO, ApprovalStatus.SUBMITTED_CEO, ApprovalStatus.CEO_REJECTED),
 }
+TABLE_ORDER = (STAGE_OM, STAGE_CM, STAGE_HEAD_OF_FINANCE, STAGE_CFO, STAGE_CEO)
+# (upper limit inclusive, stages needed); above the last limit every stage signs.
+TABLE_BANDS = ((LAKH, 1), (10 * LAKH, 2), (50 * LAKH, 3), (CRORE, 4))
 STAGE_WAITING_ON = {stage.waiting: stage for stage in STAGES.values()}
 APPROVER_ROLES = tuple(stage.role for stage in STAGES.values())
 LEGACY_PLAN = (STAGE_CEO,)
@@ -83,10 +109,17 @@ def to_money(amount: float | Decimal) -> Decimal:
     return amount if isinstance(amount, Decimal) else Decimal(str(amount))
 
 
-def required_stages(amount: float | Decimal) -> tuple[str, ...]:
-    if to_money(amount) >= CEO_SIGNOFF_THRESHOLD:
-        return (STAGE_HEAD_OF_FINANCE, STAGE_CFO, STAGE_CEO)
-    return (STAGE_HEAD_OF_FINANCE, STAGE_CFO)
+def required_stages(amount: float | Decimal, scheme: int = CURRENT_SCHEME) -> tuple[str, ...]:
+    """The stages a payout of ``amount`` goes through, in order, under ``scheme``."""
+    money = to_money(amount)
+    if scheme == SCHEME_OLD_CHAIN:
+        if money >= CEO_SIGNOFF_THRESHOLD:
+            return (STAGE_HEAD_OF_FINANCE, STAGE_CFO, STAGE_CEO)
+        return (STAGE_HEAD_OF_FINANCE, STAGE_CFO)
+    for limit, count in TABLE_BANDS:
+        if money <= limit:
+            return TABLE_ORDER[:count]
+    return TABLE_ORDER
 
 
 def _is_legacy_waiting(approval: PaymentApproval) -> bool:
@@ -96,7 +129,9 @@ def _is_legacy_waiting(approval: PaymentApproval) -> bool:
 def _plan(approval: PaymentApproval) -> tuple[str, ...]:
     if approval.approval_round == LEGACY_ROUND and (_is_legacy_waiting(approval) or _signoffs(approval)):
         return LEGACY_PLAN
-    return required_stages(approval.amount)
+    # A draft has no round yet: it will follow the current table when submitted.
+    scheme = CURRENT_SCHEME if approval.status == ApprovalStatus.DRAFT else approval.approval_scheme
+    return required_stages(approval.amount, scheme)
 
 
 def _signoffs(approval: PaymentApproval) -> dict[str, PayoutStageApproval]:
@@ -146,6 +181,7 @@ def submit_for_approval(db: Session, approval: PaymentApproval, user: User) -> N
     if approval.status not in RESUBMITTABLE:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Cannot submit from status '{approval.status.value}'")
     approval.approval_round += 1
+    approval.approval_scheme = CURRENT_SCHEME
     first = STAGES[required_stages(approval.amount)[0]]
     approval.status = first.waiting
     _record(db, approval, user, first.waiting.value, None)
@@ -159,14 +195,26 @@ def _current_stage(approval: PaymentApproval) -> tuple[Stage, tuple[str, ...]]:
     return stage, plan
 
 
+def raised_by(approval: PaymentApproval, user: User) -> bool:
+    """Whether ``user`` raised the payout."""
+    return approval.requested_by_id is not None and approval.requested_by_id == user.id
+
+
+def barred_as_maker(approval: PaymentApproval, stage_key: str, user: User) -> bool:
+    """Maker-checker: whoever raised the payout signs none of its stages. A payout still on the
+    old chain keeps that chain's rule, under which only its Head of Finance stage is barred."""
+    if not raised_by(approval, user):
+        return False
+    return approval.approval_scheme != SCHEME_OLD_CHAIN or stage_key == STAGE_HEAD_OF_FINANCE
+
+
 def _assert_may_sign(approval: PaymentApproval, stage: Stage, plan: tuple[str, ...], user: User) -> None:
     if user.role != stage.role:
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"This payout is waiting for the {stage.label}")
-    if stage.key == STAGE_HEAD_OF_FINANCE and approval.requested_by_id is not None \
-            and approval.requested_by_id == user.id:
+    if barred_as_maker(approval, stage.key, user):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            "You raised this payout, so a different Head of Finance must approve it (maker-checker).",
+            f"You raised this payout, so a different {stage.label} must approve it (maker-checker).",
         )
     signed = _signoffs(approval)
     earlier = plan[: plan.index(stage.key)]

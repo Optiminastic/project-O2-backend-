@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.core.deps import require_roles
-from app.core.rbac import NON_EXEC
+from app.core.rbac import TAXATION_ROLES
 from app.models import Client, ClientInvoice, ClientTdsCertificate, Form26asDeductor, Form26asStatement, VendorInvoice, Payment, User
 from app.routers.vendors import DOCUMENT_TYPES, MAX_DOCUMENT_BYTES
 from app.schemas.fields import Money
@@ -43,14 +43,14 @@ router = APIRouter(prefix="/taxation", tags=["taxation"])
 
 
 @router.get("/gst/preview")
-def gst_preview(taxable_value: float, gst_rate: float = 18.0, is_interstate: bool = False, user: User = Depends(require_roles(*NON_EXEC))):
+def gst_preview(taxable_value: float, gst_rate: float = 18.0, is_interstate: bool = False, user: User = Depends(require_roles(*TAXATION_ROLES))):
     """Live GST calculator — used by the invoice form."""
     g = compute_gst(taxable_value, gst_rate, is_interstate)
     return g.__dict__
 
 
 @router.get("/tds/preview")
-def tds_preview(base_amount: float, tds_rate: float, applicable: bool = True, user: User = Depends(require_roles(*NON_EXEC))):
+def tds_preview(base_amount: float, tds_rate: float, applicable: bool = True, user: User = Depends(require_roles(*TAXATION_ROLES))):
     return {"tds_amount": compute_tds(base_amount, tds_rate, applicable)}
 
 
@@ -58,7 +58,7 @@ def tds_preview(base_amount: float, tds_rate: float, applicable: bool = True, us
 def taxation_summary(
     period: Period | None = Depends(month_period),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """The month's tax position: GST to pay after input credit, and TDS on both sides."""
     return registers.tax_summary(db, period)
@@ -68,7 +68,7 @@ def taxation_summary(
 def gst_sales(
     period: Period | None = Depends(month_period),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     return registers.sales_register(db, period)
 
@@ -77,7 +77,7 @@ def gst_sales(
 def gst_purchases(
     period: Period | None = Depends(month_period),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     return registers.purchase_register(db, period)
 
@@ -86,7 +86,7 @@ def gst_purchases(
 def tds_by_clients(
     period: Period | None = Depends(month_period),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     return registers.client_tds_register(db, period)
 
@@ -95,7 +95,7 @@ def tds_by_clients(
 def tds_on_vendors(
     period: Period | None = Depends(month_period),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     return registers.vendor_tds_register(db, period)
 
@@ -105,7 +105,7 @@ def record_tds_certificate(
     payment_id: int,
     payload: CertificateIn,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """Record (or clear) the client's Form 16A for the TDS deducted from this payment."""
     payment = db.get(Payment, payment_id)
@@ -124,7 +124,7 @@ def record_tds_deposit(
     vendor_invoice_id: int,
     payload: DepositIn,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """Record (or clear) the deposit of TDS deducted from a vendor bill."""
     bill = db.get(VendorInvoice, vendor_invoice_id)
@@ -144,7 +144,7 @@ def record_tds_deposit(
 def receipts(
     period: Period | None = Depends(month_period),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """Ledger of client payments received (by payment date), newest first."""
     q = db.query(Payment).join(ClientInvoice, Payment.invoice_id == ClientInvoice.id)
@@ -202,7 +202,7 @@ def _certificate(db: Session, certificate_id: int) -> ClientTdsCertificate:
 def list_client_tds_certificates(
     financial_year: str | None = None,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """Clients' Form 16A, newest quarter first, each compared with the TDS on the client's receipts."""
     q = db.query(ClientTdsCertificate).options(joinedload(ClientTdsCertificate.client))
@@ -225,7 +225,7 @@ async def upload_client_tds_certificate(
     tds_amount: Money = Form(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """Record a client's Form 16A for a quarter, with the certificate file (PDF or image)."""
     try:
@@ -270,7 +270,7 @@ async def upload_client_tds_certificate(
 def download_client_tds_certificate(
     certificate_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     cert = _certificate(db, certificate_id)
     url = storage.resolve_url(cert.file_path)
@@ -285,7 +285,7 @@ def download_client_tds_certificate(
 def remove_client_tds_certificate(
     certificate_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """Remove a Form 16A (recorded against the wrong client or quarter) and clear it from the receipts."""
     cert = _certificate(db, certificate_id)
@@ -322,7 +322,7 @@ def _money(value) -> float | None:
 def list_form_26as(
     financial_year: str | None = None,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """Our uploaded Form 26AS statements, newest quarter first."""
     q = db.query(Form26asStatement).options(joinedload(Form26asStatement.deductors))
@@ -338,7 +338,7 @@ async def upload_form_26as(
     quarter: int = Form(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """Upload Optiminastic's Form 26AS (PDF from TRACES) for a quarter; it is read with Sandbox."""
     try:
@@ -384,7 +384,7 @@ async def upload_form_26as(
 def form_26as_reconciliation(
     statement_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """Per client: TDS on our receipts vs TDS deposited under its TAN, year to the quarter's end."""
     statement = _statement(db, statement_id)
@@ -415,7 +415,7 @@ def form_26as_reconciliation(
 def download_form_26as(
     statement_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     statement = _statement(db, statement_id)
     url = storage.resolve_url(statement.file_path)
@@ -430,7 +430,7 @@ def download_form_26as(
 def remove_form_26as(
     statement_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*TAXATION_ROLES)),
 ):
     """Remove a Form 26AS (uploaded for the wrong quarter, or to upload a newer one)."""
     statement = _statement(db, statement_id)

@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, require_roles
-from app.core.rbac import CASH_RECORD_ROLES, HISTORY_ROLES
+from app.core.rbac import CASH_RECORD_ROLES, HISTORY_ROLES, VOID_ROLES
 from app.database import get_db
 from app.models import AgentCashHandover, User
 from app.schemas.handover import HandoverCreate, HandoverOut
@@ -90,7 +90,7 @@ def verify(project_id: int, handover_id: int, db: Session = Depends(get_db),
 
 @router.post("/{project_id}/handovers/{handover_id}/void", response_model=HandoverOut)
 def void(project_id: int, handover_id: int, payload: Reasoned, db: Session = Depends(get_db),
-         user: User = Depends(require_roles(*HISTORY_ROLES))):
+         user: User = Depends(require_roles(*VOID_ROLES))):
     h = handovers.void_handover(db, project_id, handover_id, payload.reason, user)
     db.commit()
     db.refresh(h)

@@ -14,7 +14,7 @@ def test_voided_handovers_do_not_count(client, users, db, client_row):
     project_id = full_flow_project(client, users, db, client_row)
     h = client.get(f"/api/projects/{project_id}/handovers", headers=auth_header(users["manager"])).json()[0]
     client.post(f"/api/projects/{project_id}/handovers/{h['id']}/void", json={"reason": "Wrong"},
-                headers=auth_header(users["manager"]))
+                headers=auth_header(users["ceo"]))
     months = client.get("/api/cash/overview", headers=auth_header(users["manager"])).json()
     assert months[-1]["handed_to_agents"] == 0
     assert months[-1]["cash_paid"] == 0

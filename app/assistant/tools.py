@@ -50,6 +50,7 @@ TOOLS: tuple[Tool, ...] = (
     _r("get_project", "/projects/{project_id}", "One project with its services, vendors, UPS codes, billing and margins."),
     _r("list_clients", "/clients", "List clients."),
     _r("get_client", "/clients/{client_id}", "One client with its details."),
+    _r("client_mou_projects", "/clients/{client_id}/mou/projects", "A client's projects with when each MOU was emailed."),
     _r("list_vendors", "/vendors", "List vendors with their services and bank accounts."),
     _r("get_vendor", "/vendors/{vendor_id}", "One vendor."),
     _r("vendor_payables", "/vendors/{vendor_id}/payables", "A vendor's bills and what is still due on each."),
@@ -225,6 +226,9 @@ TOOLS: tuple[Tool, ...] = (
     _w("create_cash_agent", "POST", "/cash/agents", "Add a cash agent: name, phone and commission %.", "Add cash agent {name}"),
     _w("update_cash_agent", "PATCH", "/cash/agents/{agent_id}", "Change a cash agent's name, phone, commission % or active state. Group Co stays at 0% and active.", "Update cash agent {agent_id}"),
     _w("send_project_mou", "POST", "/projects/{project_id}/mou/send", "Email a project's client MOU to the client, copying its CC addresses.", "Email the MOU of project {project_id}"),
+    _w("remind_client_signed_mou", "POST", "/clients/{client_id}/mou/remind",
+       "Email the client one reminder to return the signed MOU of every project whose MOU was sent.",
+       "Remind client {client_id} to return signed MOUs"),
     # Agents
     _w("create_agent", "POST", "/agents", "Add a sales agent.", "Add agent {business_name}"),
     _w("update_agent", "PATCH", "/agents/{agent_id}", "Edit a sales agent.", "Update agent {agent_id}"),

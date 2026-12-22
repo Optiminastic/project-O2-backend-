@@ -173,13 +173,14 @@ def test_bad_entries_are_refused(client, users, db, client_row):
     assert client.post("/api/cash", json=base, headers=auth_header(users["coordinator"])).status_code == 403
 
 
-def test_only_managers_void_an_entry(client, users, db, client_row):
+def test_only_admin_voids_an_entry(client, users, db, client_row):
     codes = _codes(db, client_row, 1)
     entry = client.post("/api/cash", json=_receipt(db, codes, _cash_agent(db), 10), headers=auth_header(users["exec"])).json()
     void = lambda user: client.post(f"/api/cash/{entry['id']}/void", json={"reason": "Entered twice"}, headers=auth_header(user))
     assert client.delete(f"/api/cash/{entry['id']}", headers=auth_header(users["manager"])).status_code == 405
     assert void(users["exec"]).status_code == 403
-    assert void(users["manager"]).status_code == 200
+    assert void(users["manager"]).status_code == 403
+    assert void(users["ceo"]).status_code == 200
     assert client.get("/api/cash", headers=auth_header(users["exec"])).json() == []
 
 

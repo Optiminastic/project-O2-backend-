@@ -3,16 +3,19 @@ import os
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.core.deps import get_current_user, require_roles
-from app.models import Client, User, UserRole
-from app.schemas.client import MSME_NUMBER_REQUIRED, ClientCreate, ClientUpdate, ClientOut, clean_cc_emails
+from app.models import Client, Project, User, UserRole
+from app.schemas.client import (
+    MSME_NUMBER_REQUIRED, ClientCreate, ClientMouProject, ClientOut, ClientUpdate, MouReminderSent, clean_cc_emails,
+)
 from app.routers.vendors import DOCUMENT_TYPES, MAX_DOCUMENT_BYTES
 from app.services import storage
 from app.services.audit import log_action
 from app.services.agents import resolve_agent_id
+from app.services.client_mou import MouDelivery, client_recipients, send_signed_mou_reminder
 
 router = APIRouter(prefix="/clients", tags=["clients"])
 
@@ -168,3 +171,40 @@ def remove_client_mou(client_id: int, db: Session = Depends(get_db), user: User 
     client.mou_name = None
     log_action(db, user, "Removed client MOU", "Client", client.id, name)
     db.commit()
+
+
+# The audit entry for each outcome of a signed-MOU reminder.
+REMINDER_AUDIT_ACTIONS = {
+    MouDelivery.SENT: "Emailed signed MOU reminder",
+    MouDelivery.NOT_SET_UP: "Signed MOU reminder not sent (email not set up)",
+    MouDelivery.FAILED: "Signed MOU reminder failed to send",
+}
+
+
+@router.get("/{client_id}/mou/projects", response_model=list[ClientMouProject])
+def list_client_mou_projects(client_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Every project of the client, newest first, with when its MOU was emailed."""
+    _client(db, client_id)
+    return db.query(Project).filter(Project.client_id == client_id).order_by(Project.created_at.desc()).all()
+
+
+@router.post("/{client_id}/mou/remind", response_model=MouReminderSent)
+def remind_signed_mou(client_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles(*EDITOR_ROLES))):
+    """Email the client one reminder to return the signed MOU of every project whose MOU was sent."""
+    client = _client(db, client_id)
+    projects = (
+        db.query(Project)
+        .options(selectinload(Project.client), selectinload(Project.services))
+        .filter(Project.client_id == client_id, Project.mou_sent_at.is_not(None))
+        .order_by(Project.created_at)
+        .all()
+    )
+    if not projects:
+        raise HTTPException(400, "No MOU has been sent for this client's projects yet.")
+    delivery = send_signed_mou_reminder(client, projects)
+    to_email, cc = client_recipients(client)
+    codes = ", ".join(p.code for p in projects)
+    log_action(db, user, REMINDER_AUDIT_ACTIONS[delivery], "Client", client.id, f"{codes} to {to_email}")
+    db.commit()
+    return MouReminderSent(to_email=to_email, cc=cc, emailed=delivery == MouDelivery.SENT,
+                           failed=delivery == MouDelivery.FAILED, projects=len(projects))

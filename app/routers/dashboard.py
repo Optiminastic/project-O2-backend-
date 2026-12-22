@@ -25,7 +25,7 @@ from app.schemas.misc import DashboardSummary, CashflowPoint, ProfitOut, Project
 from app.core.period import Period, month_period
 from app.services import profit as profit_svc
 from app.services import tax_registers
-from app.services.approval import STAGES
+from app.services.approval import STAGE_WAITING_ON, STAGES, barred_as_maker
 from app.services.group_companies import visible_payouts
 
 _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -33,6 +33,8 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep"
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 PENDING_APPROVAL_STATES = {
+    ApprovalStatus.SUBMITTED_OM,
+    ApprovalStatus.SUBMITTED_CM,
     ApprovalStatus.SUBMITTED_HOF,
     ApprovalStatus.SUBMITTED_CFO,
     ApprovalStatus.SUBMITTED_CEO,
@@ -56,9 +58,10 @@ def _actionable_statuses(user: User) -> set[ApprovalStatus]:
 def _awaits(approval: PaymentApproval, user: User, statuses: set[ApprovalStatus]) -> bool:
     if approval.status not in statuses:
         return False
-    # Whoever raised a payout cannot sign its Head of Finance stage (maker-checker).
-    raised_it = approval.requested_by_id is not None and approval.requested_by_id == user.id
-    return not (approval.status == ApprovalStatus.SUBMITTED_HOF and raised_it)
+    # A stage its raiser may not sign (maker-checker) does not wait on them.
+    stage = STAGE_WAITING_ON.get(approval.status)
+    own_stage = stage is not None and stage.role == user.role
+    return not (own_stage and barred_as_maker(approval, stage.key, user))
 
 
 @router.get("/revenue", response_model=list[CashflowPoint])

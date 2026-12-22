@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, EmailStr, ConfigDict, Field, field_validator, model_validator
 
@@ -113,3 +113,26 @@ class ClientOut(BaseModel):
         if isinstance(value, str):
             return [e for e in value.split(",") if e]
         return value or []
+
+
+class ClientMouProject(BaseModel):
+    """One of a client's projects, with when its MOU was emailed (None if not yet)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    title: str
+    start_date: date | None
+    mou_sent_at: datetime | None
+
+
+class MouReminderSent(BaseModel):
+    """The signed-MOU reminder: who it went to and how many project MOUs it carried."""
+
+    to_email: str
+    cc: list[str]
+    emailed: bool
+    # Not emailed because sending failed, though email is set up (false when email is not set up).
+    failed: bool = False
+    projects: int

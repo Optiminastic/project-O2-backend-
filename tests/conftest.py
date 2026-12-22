@@ -166,6 +166,7 @@ def users(db):
         "cfo": _make_user(db, "cfo@optiminastic.com", UserRole.CFO),
         "ceo": _make_user(db, "ceo@optiminastic.com", UserRole.ADMIN_CEO),
         "coordinator": _make_user(db, "coordinator@optiminastic.com", UserRole.COORDINATOR),
+        "compliance": _make_user(db, "compliance@optiminastic.com", UserRole.COMPLIANCE_MANAGER),
     }
 
 

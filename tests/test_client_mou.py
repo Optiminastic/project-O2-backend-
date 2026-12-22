@@ -153,3 +153,47 @@ def test_a_failed_send_is_told_apart_from_email_not_set_up(client, users, client
     actions = _actions(db, body["id"])
     assert "Client MOU email failed to send" in actions
     assert "Client MOU email not sent (email not set up)" not in actions
+
+
+# ---------- Client MOU tab: the client's projects and the signed-MOU reminder ----------
+
+def test_client_mou_tab_lists_every_project_with_its_mou_date(client, users, project, client_row, monkeypatch):
+    h = auth_header(users["exec"])
+    rows = client.get(f"/api/clients/{client_row.id}/mou/projects", headers=h).json()
+    assert [(r["code"], r["mou_sent_at"]) for r in rows] == [("AXIS-Q4", None)]
+    monkeypatch.setattr(client_mou, "send_email", lambda **kwargs: True)
+    client.post(f"/api/projects/{project['id']}/mou/send", headers=auth_header(users["manager"]))
+    rows = client.get(f"/api/clients/{client_row.id}/mou/projects", headers=h).json()
+    assert rows[0]["mou_sent_at"] is not None
+
+
+def test_reminder_needs_an_mou_already_sent(client, users, project, client_row):
+    res = client.post(f"/api/clients/{client_row.id}/mou/remind", headers=auth_header(users["manager"]))
+    assert res.status_code == 400
+    assert "No MOU has been sent" in res.json()["detail"]
+
+
+def test_reminder_emails_every_sent_mou_once(client, users, project, client_row, db, monkeypatch):
+    row = db.get(Client, client_row.id)
+    row.cc_emails = "cfo@acme.example"
+    db.commit()
+    sent = []
+    monkeypatch.setattr(client_mou, "send_email", lambda **kwargs: sent.append(kwargs) or True)
+    client.post(f"/api/projects/{project['id']}/mou/send", headers=auth_header(users["manager"]))
+    sent.clear()
+    res = client.post(f"/api/clients/{client_row.id}/mou/remind", headers=auth_header(users["manager"]))
+    assert res.status_code == 200, res.text
+    assert res.json() == {"to_email": "accounts@acme.example", "cc": ["cfo@acme.example"], "emailed": True,
+                          "failed": False, "projects": 1}
+    assert len(sent) == 1 and "AXIS-Q4" in sent[0]["text"]
+    assert [a[0] for a in sent[0]["attachments"]] == ["MOU-AXIS-Q4.pdf"]
+    actions = [a.action for a in db.query(AuditLog).filter(AuditLog.entity_type == "Client", AuditLog.entity_id == client_row.id)]
+    assert "Emailed signed MOU reminder" in actions
+
+
+def test_executives_cannot_send_the_reminder(client, users, client_row):
+    assert client.post(f"/api/clients/{client_row.id}/mou/remind", headers=auth_header(users["exec"])).status_code == 403
+
+
+def test_unknown_client_mou_projects_is_404(client, users):
+    assert client.get("/api/clients/999999/mou/projects", headers=auth_header(users["manager"])).status_code == 404

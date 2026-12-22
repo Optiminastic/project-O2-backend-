@@ -139,6 +139,10 @@ class ApprovalOut(BaseModel):
     net_payable: float
     bank_details: str | None
     status: ApprovalStatus
+    # Who raised the payout, and which approval table its round follows (1 old chain, 2 current):
+    # together they say which stages the raiser may not sign (maker-checker).
+    requested_by_id: int | None = None
+    approval_scheme: int = 2
     cfo_comment: str | None
     ceo_comment: str | None
     payment_reference: str | None

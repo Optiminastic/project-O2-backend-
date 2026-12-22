@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.core.deps import require_roles
-from app.core.rbac import NON_EXEC
+from app.core.rbac import APPROVALS_VIEW_ROLES, NON_EXEC
 from app.models import PaymentApproval, User, UserRole, ApprovalStatus, Vendor, VendorInvoice
 from app.schemas.misc import (
     ApprovalCreate, ApprovalOut, ApprovalDetail, ApprovalDecision, PaymentRelease, VendorPayoutCreate,
@@ -22,7 +22,7 @@ def list_approvals(
     status: ApprovalStatus | None = None,
     period: Period | None = Depends(month_period),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*APPROVALS_VIEW_ROLES)),
 ):
     q = visible_payouts(db.query(PaymentApproval), user)
     if period:
@@ -81,7 +81,7 @@ def create_vendor_payout(
 
 
 @router.get("/{approval_id}", response_model=ApprovalDetail)
-def get_approval(approval_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles(*NON_EXEC))):
+def get_approval(approval_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles(*APPROVALS_VIEW_ROLES))):
     return _get(db, approval_id, user)
 
 

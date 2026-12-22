@@ -349,18 +349,20 @@ def record_vendor_invoice(client, user, vendor_id, lines, number=None):
 
 def test_vendor_invoices_count_against_the_project(client, users, client_row, vendors, db):
     p = create(client, users["manager"], project_body(client_row, vendors)).json()
-    res = record_vendor_invoice(client, users["exec"], vendors[0].id, [(code_id(p, 0), 250000)])
+    res = record_vendor_invoice(client, users["exec"], vendors[0].id, [(code_id(p, 0), 240000)])
     assert res.status_code == 201, res.text
     bill = res.json()
-    assert (bill["project_id"], bill["invoice_amount"]) == (p["id"], 250000)
-    assert [(line["code"], line["amount"]) for line in bill["lines"]] == [("AXIS-Q4-V01-S01", 250000)]
+    assert (bill["project_id"], bill["invoice_amount"]) == (p["id"], 240000)
+    assert [(line["code"], line["amount"]) for line in bill["lines"]] == [("AXIS-Q4-V01-S01", 240000)]
     detail = client.get(f"/api/projects/{p['id']}", headers=auth_header(users["exec"])).json()
-    assert detail["invoiced_cost"] == 250000
+    assert detail["invoiced_cost"] == 240000
     first = detail["vendors"][0]
-    assert first["invoiced"] == 250000
-    assert first["over_invoiced"] is True  # agreed 2,40,000
-    assert (first["services"][0]["invoiced"], first["services"][0]["over_invoiced"]) == (250000, True)
-    assert [i["invoice_number"] for i in detail["vendor_invoices"]] == ["V-250000"]
+    assert first["invoiced"] == 240000
+    assert first["over_invoiced"] is False  # agreed 2,40,000
+    assert (first["services"][0]["invoiced"], first["services"][0]["over_invoiced"]) == (240000, False)
+    assert [i["invoice_number"] for i in detail["vendor_invoices"]] == ["V-240000"]
+    # Nothing is left of the agreed cost, so another bill on the code is refused.
+    assert record_vendor_invoice(client, users["exec"], vendors[0].id, [(code_id(p, 0), 1)]).status_code == 400
 
 
 def test_a_bill_charges_only_the_vendors_own_codes_on_one_project(client, users, client_row, vendors, db):
