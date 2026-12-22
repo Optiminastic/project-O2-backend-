@@ -61,7 +61,7 @@ class SettlementSnapshot(Base):
     version: Mapped[int] = mapped_column(Integer)
     snapshot: Mapped[dict] = mapped_column(JSONB)
     content_hash: Mapped[str] = mapped_column(String(64))
-    finalized_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    finalized_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     finalized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -88,7 +88,7 @@ class SettlementEvent(Base):
     to_status: Mapped[str] = mapped_column(String(20))
     snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("settlement_snapshots.id"), nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -104,7 +104,7 @@ class CashReceiptCorrection(Base):
     old_commission_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
     new_commission_amount: Mapped[Decimal] = mapped_column(Numeric(18, 6))
     reason: Mapped[str] = mapped_column(Text)
-    corrected_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    corrected_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     corrected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -146,7 +146,7 @@ class CaClearanceEvent(Base):
     document_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

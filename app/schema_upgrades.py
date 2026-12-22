@@ -799,6 +799,52 @@ def reset_access_once(engine: Engine, job: str = ACCESS_RESET_JOB, keep_email: s
                        job, keep_email, revoked, invites)
 
 
+USERS_DELETE_JOB = "2026-12-22-delete-all-users-but-sakshi"
+# Users referenced from these columns go when their row is deleted; every other reference is emptied.
+FK_CASCADE = "c"
+
+
+def _references_to_users(conn) -> list[tuple[str, str, str]]:
+    """(table, column, on-delete action) for every foreign key that points at users."""
+    return conn.execute(text("""
+        SELECT c.conrelid::regclass::text, a.attname, c.confdeltype
+        FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+        WHERE c.contype = 'f' AND c.confrelid = 'users'::regclass""")).all()
+
+
+def delete_users_once(engine: Engine, job: str = USERS_DELETE_JOB, keep_email: str = ACCESS_RESET_KEEP_EMAIL) -> None:
+    """Once per database: delete every user except ``keep_email`` (made Admin/CEO) and every invitation,
+    keeping all business records. Records that named a deleted user keep their stored names (audit log,
+    approver names) and have the user link emptied. Insert-only history tables are opened for that one
+    update inside the same transaction, so either everything happens or nothing does."""
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE IF NOT EXISTS one_time_jobs (name TEXT PRIMARY KEY, ran_at TIMESTAMPTZ NOT NULL DEFAULT now())"))
+        claimed = conn.execute(text("INSERT INTO one_time_jobs (name) VALUES (:job) ON CONFLICT DO NOTHING"), {"job": job}).rowcount
+        if not claimed:
+            return
+        kept = conn.execute(
+            text("UPDATE users SET role = 'ADMIN_CEO', is_active = true WHERE email = :email RETURNING id"), {"email": keep_email}
+        ).scalar()
+        if kept is None:
+            logger.error("User delete %s skipped: no user %s, so nobody was deleted.", job, keep_email)
+            return
+        conn.execute(text("DELETE FROM invitations"))
+        for table, column, on_delete in _references_to_users(conn):
+            if on_delete == FK_CASCADE:
+                continue
+            guarded = table in INSERT_ONLY_TABLES
+            if guarded:
+                conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {table}_insert_only"))
+            conn.execute(text(f'ALTER TABLE {table} ALTER COLUMN "{column}" DROP NOT NULL'))
+            conn.execute(text(f'UPDATE {table} SET "{column}" = NULL WHERE "{column}" IS NOT NULL AND "{column}" <> :kept'),
+                         {"kept": kept})
+            if guarded:
+                conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER {table}_insert_only"))
+        deleted = conn.execute(text("DELETE FROM users WHERE id <> :kept"), {"kept": kept}).rowcount
+        logger.warning("User delete %s: kept %s as Admin/CEO, deleted %d users and all invitations.", job, keep_email, deleted)
+
+
 def apply(engine: Engine) -> None:
     if engine.dialect.name != "postgresql":
         return
@@ -818,6 +864,7 @@ def apply(engine: Engine) -> None:
     _run(engine, AGENTS_BACKFILL)
     if engine.url.host not in LOCAL_HOSTS:  # production only, never a local or test database
         reset_access_once(engine)
+        delete_users_once(engine)
 
 
 def _seed_service_catalogue(engine: Engine) -> None:

@@ -47,3 +47,36 @@ def test_a_revoked_member_can_be_invited_back(client, users, db):
     db.expire_all()
     back = db.get(User, users["ceo"].id)
     assert (back.is_active, back.role, back.name) == (True, UserRole.FINANCE_MANAGER, "Back Again")
+
+
+def test_delete_keeps_only_one_admin_and_all_the_records(client, users, db):
+    from app.models import AuditLog, Project, SettlementEvent
+    from app.schema_upgrades import delete_users_once
+
+    keep, gone = users["exec"], users["ceo"]
+    project = Project(code="KEEP-1", title="Kept project", created_by_id=gone.id)
+    db.add(project)
+    db.flush()
+    # An insert-only history row: the job must still empty its user link.
+    event = SettlementEvent(project_id=project.id, from_status="OPEN", to_status="RECONCILED", user_id=gone.id)
+    db.add(event)
+    db.commit()
+    audit_count = db.query(AuditLog).count()
+    delete_users_once(engine, _job("test-delete"), keep.email)
+    db.expire_all()
+    assert [(u.email, u.role) for u in db.query(User).all()] == [(keep.email, UserRole.ADMIN_CEO)]
+    assert db.query(Invitation).count() == 0
+    kept_project = db.get(Project, project.id)
+    assert kept_project is not None and kept_project.created_by_id is None
+    assert db.get(SettlementEvent, event.id).user_id is None
+    assert db.query(AuditLog).count() == audit_count
+    assert client.get("/api/auth/me", headers=auth_header(keep)).status_code == 200
+
+
+def test_delete_does_nothing_without_the_kept_admin(users, db):
+    from app.schema_upgrades import delete_users_once
+
+    before = db.query(User).count()
+    delete_users_once(engine, _job("test-delete-missing"), "nobody@optiminastic.com")
+    db.expire_all()
+    assert db.query(User).count() == before

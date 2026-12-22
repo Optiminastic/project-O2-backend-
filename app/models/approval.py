@@ -120,7 +120,7 @@ class PayoutStageApproval(Base):
     approval_id: Mapped[int] = mapped_column(ForeignKey("payment_approvals.id"), index=True)
     round: Mapped[int] = mapped_column(Integer)
     stage: Mapped[str] = mapped_column(String(20))
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     approver_name: Mapped[str] = mapped_column(String(120))
     approver_role: Mapped[str] = mapped_column(String(40))
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
