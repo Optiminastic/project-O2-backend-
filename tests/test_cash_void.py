@@ -27,7 +27,7 @@ def test_delete_is_refused(client, users, db, client_row):
 
 def test_void_keeps_the_record_and_drops_it_from_totals(client, users, db, client_row):
     entry = _receipt(client, users["manager"], db, client_row, amount=500).json()
-    res = _void(client, users["manager"], entry["id"])
+    res = _void(client, users["ceo"], entry["id"])
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["void_reason"] == "Entered twice" and body["voided_by_name"] and body["amount"] == 500
@@ -40,15 +40,22 @@ def test_void_keeps_the_record_and_drops_it_from_totals(client, users, db, clien
 
 def test_void_needs_a_reason_and_happens_once(client, users, db, client_row):
     entry = _receipt(client, users["manager"], db, client_row).json()
-    assert _void(client, users["manager"], entry["id"], reason=" ").status_code == 422
-    assert _void(client, users["manager"], entry["id"]).status_code == 200
-    again = _void(client, users["manager"], entry["id"])
+    assert _void(client, users["ceo"], entry["id"], reason=" ").status_code == 422
+    assert _void(client, users["ceo"], entry["id"]).status_code == 200
+    again = _void(client, users["ceo"], entry["id"])
     assert again.status_code == 400 and again.json()["detail"] == "This cash entry is already voided."
 
 
 def test_finance_executive_cannot_void(client, users, db, client_row):
     entry = _receipt(client, users["exec"], db, client_row).json()
     assert _void(client, users["exec"], entry["id"]).status_code == 403
+
+
+def test_only_admin_can_void(client, users, db, client_row):
+    entry = _receipt(client, users["manager"], db, client_row).json()
+    for role in ("manager", "cfo", "coordinator"):
+        assert _void(client, users[role], entry["id"]).status_code == 403
+    assert _void(client, users["ceo"], entry["id"]).status_code == 200
 
 
 def test_payouts_are_void_only_too(client, users, db, client_row):
@@ -58,7 +65,7 @@ def test_payouts_are_void_only_too(client, users, db, client_row):
             "cash_agent_id": cash_agent(db, name="Out").id}
     entry = client.post("/api/cash", json=body, headers=auth_header(users["manager"])).json()
     assert client.delete(f"/api/cash/{entry['id']}", headers=auth_header(users["ceo"])).status_code == 405
-    assert _void(client, users["manager"], entry["id"]).status_code == 200
+    assert _void(client, users["ceo"], entry["id"]).status_code == 200
 
 
 def test_a_voided_payout_frees_the_agreed_cost_cap(client, users, db, client_row):
@@ -69,13 +76,13 @@ def test_a_voided_payout_frees_the_agreed_cost_cap(client, users, db, client_row
             "cash_agent_id": agent.id}
     first = client.post("/api/cash", json=body, headers=auth_header(users["manager"])).json()
     assert client.post("/api/cash", json=body, headers=auth_header(users["manager"])).status_code == 400
-    _void(client, users["manager"], first["id"])
+    _void(client, users["ceo"], first["id"])
     assert client.post("/api/cash", json=body, headers=auth_header(users["manager"])).status_code == 201
 
 
 def test_replacement_links_to_the_voided_entry(client, users, db, client_row):
     wrong = _receipt(client, users["manager"], db, client_row, amount=500).json()
-    _void(client, users["manager"], wrong["id"], "Wrong amount")
+    _void(client, users["ceo"], wrong["id"], "Wrong amount")
     fixed = _receipt(client, users["manager"], db, client_row, amount=600, replaces=wrong["id"])
     assert fixed.status_code == 201, fixed.text
     assert fixed.json()["replaces_entry_id"] == wrong["id"]
@@ -87,7 +94,7 @@ def test_replacing_an_active_entry_or_twice_is_refused(client, users, db, client
     active = _receipt(client, users["manager"], db, client_row, amount=500).json()
     res = _receipt(client, users["manager"], db, client_row, amount=700, replaces=active["id"])
     assert res.status_code == 400 and res.json()["detail"] == "Only a voided entry can be replaced."
-    _void(client, users["manager"], active["id"])
+    _void(client, users["ceo"], active["id"])
     assert _receipt(client, users["manager"], db, client_row, amount=800, replaces=active["id"]).status_code == 201
     twice = _receipt(client, users["manager"], db, client_row, amount=900, replaces=active["id"])
     assert twice.status_code == 400 and twice.json()["detail"] == "That entry has already been replaced."
@@ -100,11 +107,11 @@ def test_void_refused_on_a_finalized_project(client, users, db, client_row):
     (project_id,) = projects_of_entry(db, db.get(CashEntry, entry["id"]))
     db.add(ProjectSettlement(project_id=project_id, status="Finalized"))
     db.commit()
-    assert _void(client, users["manager"], entry["id"]).status_code == 409
+    assert _void(client, users["ceo"], entry["id"]).status_code == 409
 
 
 def test_overview_leaves_voided_entries_out(client, users, db, client_row):
     entry = _receipt(client, users["manager"], db, client_row, amount=500).json()
-    _void(client, users["manager"], entry["id"])
+    _void(client, users["ceo"], entry["id"])
     months = client.get("/api/cash/overview", headers=auth_header(users["manager"])).json()
     assert sum(m["cash_received"] for m in months) == 0

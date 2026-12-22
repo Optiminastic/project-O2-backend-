@@ -47,7 +47,7 @@ from app.services.taxation import (
     is_interstate_supply,
     vendor_net_payable,
 )
-from app.services.projects import billable_assignments, vendor_assignments
+from app.services.projects import assert_within_agreed_cost, billable_assignments, vendor_assignments
 from app.services.service_catalog import usable_services
 from app.services.audit import log_action
 from app.services.vendor_rates import apply_rates, assert_bill_commission_allowed
@@ -321,6 +321,7 @@ def create_vendor_invoice(
 ):
     vendor = assert_visible(db.get(Vendor, payload.vendor_id), user)
     assignments = billable_assignments(db, vendor.id, [line.assignment_id for line in payload.lines])
+    assert_within_agreed_cost(db, assignments, [line.amount for line in payload.lines])
     amount = round(sum(line.amount for line in payload.lines), 2)
     # Whether the GSTIN was active and its returns filed is a warning (the GST check below), never a refusal.
     supplier_gstin = payload.supplier_gstin or vendor.gst_number

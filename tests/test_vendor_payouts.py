@@ -5,7 +5,7 @@ import pytest
 from app.models import InvoiceStatus, ProjectVendor, ProjectVendorService, Service, Vendor, VendorInvoice
 from app.services.numbering import business_date
 from app.services.vendor_payouts import split_equally
-from tests.approval_helpers import approve_all_stages, second_head_of_finance
+from tests.approval_helpers import approve_all_stages
 from tests.conftest import assignment_for, auth_header
 
 
@@ -72,6 +72,17 @@ def test_vendor_commission_rate_is_set_on_the_vendor(client, users, vendor):
                         headers=auth_header(users["manager"])).json()["commission_rate"] == 12.5
 
 
+# ---------- the agreed cost caps what a code can be billed ----------
+
+def test_a_bill_cannot_go_past_the_agreed_cost_left_on_a_code(client, users, vendor):
+    code = assignment_for(vendor.id, agreed_cost=10000)
+    assert bill(client, users["exec"], vendor.id, [(code, 6000)]).status_code == 201
+    over = bill(client, users["exec"], vendor.id, [(code, 5000)], number="B-2")
+    assert over.status_code == 400
+    assert "only ₹4,000.00 of the agreed ₹10,000.00 is left" in over.json()["detail"]
+    assert bill(client, users["exec"], vendor.id, [(code, 4000)], number="B-3").status_code == 201
+
+
 # ---------- splitting a payment equally ----------
 
 def test_split_is_equal_when_every_line_can_take_its_share():
@@ -128,10 +139,10 @@ def test_a_rejected_payment_frees_the_bill_again(client, users, vendor):
     a = bill(client, users["exec"], vendor.id, [(assignment_for(vendor.id), 10000)]).json()
     first = payout(client, users["manager"], vendor.id, [a["id"]], 10600).json()
     client.post(f"/api/approvals/{first['id']}/submit", headers=auth_header(users["manager"]))
-    # Raised by the manager, so another Head of Finance decides it (maker-checker).
+    # Up to Rs 1 lakh the OM (Coordinator) alone decides it.
     res = client.post(f"/api/approvals/{first['id']}/decide", json={"approve": False, "comment": "Wrong bank"},
-                      headers=auth_header(second_head_of_finance()))
-    assert res.json()["status"] == "Head of Finance Rejected"
+                      headers=auth_header(users["coordinator"]))
+    assert res.json()["status"] == "OM Rejected"
     assert payout(client, users["manager"], vendor.id, [a["id"]], 10600).status_code == 201
     # The rejected one cannot be resubmitted now that the bill is covered again.
     res = client.post(f"/api/approvals/{first['id']}/submit", headers=auth_header(users["manager"]))
@@ -158,7 +169,7 @@ def test_releasing_a_payment_marks_the_bills_paid(client, users, vendor, db):
     assert paid_so_far() == 0
     client.post(f"/api/approvals/{pending['id']}/submit", headers=auth_header(users["manager"]))
     client.post(f"/api/approvals/{pending['id']}/decide", json={"approve": False, "comment": "Not now"},
-                headers=auth_header(second_head_of_finance()))
+                headers=auth_header(users["coordinator"]))
     pay(5000, "UTR1001")
     assert paid_so_far() == 5000
     db.expire_all()
@@ -211,8 +222,9 @@ def test_job_status_follows_billing(client, users, vendor):
     assert status() == "Partly invoiced"
     bill(client, users["exec"], vendor.id, [(code, 6000)], number="B-2")
     assert status() == "Fully invoiced"
-    bill(client, users["exec"], vendor.id, [(code, 1)], number="B-3")
-    assert status() == "Over-invoiced"
+    # Billing past the agreed cost is refused, so the code stays fully invoiced.
+    assert bill(client, users["exec"], vendor.id, [(code, 1)], number="B-3").status_code == 400
+    assert status() == "Fully invoiced"
 
 
 def test_vendor_invoice_document_upload_and_download(client, users, vendor):

@@ -39,6 +39,9 @@ class PaymentApproval(Base, TimestampMixin):
     # Bumped on every submission, so a resubmitted payout's stages start afresh. 0 means never
     # submitted under staged approvals (a draft, or a payout from the single CEO sign-off days).
     approval_round: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Which approval table the current round follows: 1 the old Head of Finance > CFO (> CEO)
+    # chain, 2 the OM > CM > Head of Finance > CFO > Admin table. Set on every submission.
+    approval_scheme: Mapped[int] = mapped_column(Integer, default=2, server_default="1")
 
     actions: Mapped[list["ApprovalAction"]] = relationship(
         back_populates="approval", cascade="all, delete-orphan", order_by="ApprovalAction.id"

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.deps import get_current_user, require_roles
 from app.core.money import HUNDRED, dec, rate, to_rupee
 from app.core.period import Period, month_period
-from app.core.rbac import HISTORY_ROLES, NON_EXEC
+from app.core.rbac import HISTORY_ROLES, NON_EXEC, VOID_ROLES
 from app.database import get_db
 from app.models import Agent, AgentCashHandover, ClientInvoice, InvoiceStatus, Project, ProjectVendor, ProjectVendorService, User, UserRole, Vendor
 from app.models.cash import CASH_IN, CASH_OUT, CashAgent, CashEntry, CashEntryLine
@@ -382,7 +382,7 @@ def delete_entry(entry_id: int, _: User = Depends(get_current_user)):
 
 @router.post("/{entry_id}/void", response_model=CashEntryOut)
 def void_entry(entry_id: int, payload: Reasoned, db: Session = Depends(get_db),
-               user: User = Depends(require_roles(*HISTORY_ROLES))):
+               user: User = Depends(require_roles(*VOID_ROLES))):
     cash_rules.void_entry(db, entry_id, payload.reason, user)
     db.commit()
     return _outs(db, [_with_details(db).filter(CashEntry.id == entry_id).one()])[0]

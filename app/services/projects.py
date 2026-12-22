@@ -21,6 +21,7 @@ from app.schemas.project import (
     AssignedServiceIn, AssignedServiceOut, ProjectOut, ProjectServiceOut, ProjectVendorIn, ProjectVendorOut,
     ServiceMarginOut, VendorAssignmentOut,
 )
+from app.services.invoice_workflow import format_inr
 from app.services.numbering import business_date, next_in_series, next_number
 
 WORK_ORDER_PREFIX = "WO"
@@ -313,6 +314,24 @@ def billable_assignments(db: Session, vendor_id: int, assignment_ids: list[int])
             status.HTTP_400_BAD_REQUEST, "One bill covers one project. Record a separate bill for each project."
         )
     return [found[i] for i in assignment_ids]
+
+
+def assert_within_agreed_cost(db: Session, assignments: list[ProjectVendorService], amounts: list[float]) -> None:
+    """A bill may not charge a service code more than what is left of its agreed cost.
+
+    A code with no agreed cost set (0) is not capped.
+    """
+    already = _invoiced_assignments(db, [a.id for a in assignments])
+    for a, amount in zip(assignments, amounts):
+        if a.agreed_cost <= 0:
+            continue
+        left = round(a.agreed_cost - already.get(a.id, 0.0), 2)
+        if round(amount, 2) > left:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"{a.code}: this bill charges {format_inr(amount)}, but only {format_inr(max(left, 0))} "
+                f"of the agreed {format_inr(a.agreed_cost)} is left to invoice.",
+            )
 
 
 def invoice_status(agreed: float, invoiced: float) -> str:

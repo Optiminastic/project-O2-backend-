@@ -46,9 +46,10 @@ def test_coordinator_reads_but_cannot_create_or_issue(client, users, client_row)
     assert client.post(f"/api/invoices/{inv['id']}/issue", headers=headers).status_code == 403
 
 
-def test_coordinator_has_no_access_to_approvals_or_admin(client, users):
+def test_coordinator_opens_approvals_but_not_admin_or_taxation(client, users):
     headers = auth_header(users["coordinator"])
-    assert client.get("/api/approvals", headers=headers).status_code == 403
+    # The OM signs the first stage of every payout.
+    assert client.get("/api/approvals", headers=headers).status_code == 200
     assert client.get("/api/audit", headers=headers).status_code == 403
     assert client.get("/api/team/members", headers=headers).status_code == 403
     assert client.get("/api/taxation/summary", headers=headers).status_code == 403
@@ -59,3 +60,13 @@ def test_ceo_can_invite_a_coordinator(client, users):
     res = client.post("/api/team/invitations", json=body, headers=auth_header(users["ceo"]))
     assert res.status_code == 200, res.text
     assert res.json()["role"] == "COORDINATOR"
+
+
+def test_compliance_manager_opens_approvals_taxation_and_banks_only(client, users):
+    headers = auth_header(users["compliance"])
+    assert client.get("/api/approvals", headers=headers).status_code == 200
+    assert client.get("/api/taxation/summary", headers=headers).status_code == 200
+    assert client.post("/api/banks", json={}, headers=headers).status_code == 422  # allowed in, body invalid
+    assert client.get("/api/audit", headers=headers).status_code == 403
+    assert client.get("/api/team/members", headers=headers).status_code == 403
+    assert client.post("/api/approvals", json={"payee_name": "X", "amount": 1}, headers=headers).status_code == 403

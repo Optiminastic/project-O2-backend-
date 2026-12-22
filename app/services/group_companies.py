@@ -10,9 +10,12 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, not_, or_, select
 from sqlalchemy.orm import Query
 
-from app.models import ApprovalStatus, PaymentApproval, User, UserRole, Vendor, VendorInvoice
+from app.models import PaymentApproval, User, UserRole, Vendor, VendorInvoice
+from app.services.approval import STAGES
 
 GROUP_ROLES = frozenset({UserRole.ADMIN_CEO, UserRole.CFO})
+# The status a payout has while it waits on each approver who does not see group companies.
+STAGE_WAITING_BY_ROLE = {stage.role: stage.waiting for stage in STAGES.values() if stage.role not in GROUP_ROLES}
 RESTRICTED_NAME = "Group company (restricted)"
 
 
@@ -39,14 +42,15 @@ def _is_group_payout():
 def visible_payouts(q: Query, user: User) -> Query:
     """Filter a query over ``PaymentApproval`` to the payouts this user may see.
 
-    A payout to a group company is seen by the CFO and CEO. The Finance Manager, who signs
-    the first (Head of Finance) stage, sees it only while it waits on that stage.
+    A payout to a group company is seen by the CFO and CEO. The OM, CM and Head of Finance,
+    who sign earlier stages, see it only while it waits on their own stage.
     """
     if sees_group_companies(user):
         return q
     not_group = not_(_is_group_payout())
-    if user.role == UserRole.FINANCE_MANAGER:
-        return q.filter(or_(not_group, PaymentApproval.status == ApprovalStatus.SUBMITTED_HOF))
+    own_stage = STAGE_WAITING_BY_ROLE.get(user.role)
+    if own_stage is not None:
+        return q.filter(or_(not_group, PaymentApproval.status == own_stage))
     return q.filter(not_group)
 
 

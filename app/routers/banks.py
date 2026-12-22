@@ -3,7 +3,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, require_roles
-from app.core.rbac import NON_EXEC
+from app.core.rbac import BANK_ROLES
 from app.database import get_db
 from app.models import CompanyBank, Payment, User
 from app.schemas.bank import BankCreate, BankOut, BankUpdate
@@ -35,13 +35,13 @@ def list_banks(
 ):
     """Active banks for the receipt form; managers may include deactivated ones."""
     q = db.query(CompanyBank)
-    if not (include_inactive and user.role in NON_EXEC):
+    if not (include_inactive and user.role in BANK_ROLES):
         q = q.filter(CompanyBank.is_active.is_(True))
     return q.order_by(CompanyBank.name, CompanyBank.account_last4).all()
 
 
 @router.post("", response_model=BankOut, status_code=201)
-def create_bank(payload: BankCreate, db: Session = Depends(get_db), user: User = Depends(require_roles(*NON_EXEC))):
+def create_bank(payload: BankCreate, db: Session = Depends(get_db), user: User = Depends(require_roles(*BANK_ROLES))):
     _assert_new(db, payload.name, payload.account_last4)
     bank = CompanyBank(**payload.model_dump())
     db.add(bank)
@@ -54,7 +54,7 @@ def create_bank(payload: BankCreate, db: Session = Depends(get_db), user: User =
 
 @router.patch("/{bank_id}", response_model=BankOut)
 def update_bank(
-    bank_id: int, payload: BankUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles(*NON_EXEC))
+    bank_id: int, payload: BankUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles(*BANK_ROLES))
 ):
     bank = _get(db, bank_id)
     changes = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
@@ -69,7 +69,7 @@ def update_bank(
 
 
 @router.delete("/{bank_id}", status_code=204)
-def delete_bank(bank_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles(*NON_EXEC))):
+def delete_bank(bank_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles(*BANK_ROLES))):
     bank = _get(db, bank_id)
     used = db.query(Payment).filter(Payment.bank_account_id == bank.id).count()
     if used:

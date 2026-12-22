@@ -70,11 +70,13 @@ def test_void_needs_a_reason_and_frees_the_cash(client, users, db, client_row):
     h = _handover(client, users["manager"], project_id, agent.id, amount=104).json()
     assert _handover(client, users["manager"], project_id, agent.id, amount=104).status_code == 400
     assert client.post(f"/api/projects/{project_id}/handovers/{h['id']}/void", json={"reason": ""},
-                       headers=auth_header(users["manager"])).status_code == 422
+                       headers=auth_header(users["ceo"])).status_code == 422
     assert client.post(f"/api/projects/{project_id}/handovers/{h['id']}/void", json={"reason": "x"},
                        headers=auth_header(users["exec"])).status_code == 403
+    assert client.post(f"/api/projects/{project_id}/handovers/{h['id']}/void", json={"reason": "x"},
+                       headers=auth_header(users["manager"])).status_code == 403
     v = client.post(f"/api/projects/{project_id}/handovers/{h['id']}/void", json={"reason": "Wrong agent"},
-                    headers=auth_header(users["manager"]))
+                    headers=auth_header(users["ceo"]))
     assert v.status_code == 200 and v.json()["state"] == "voided"
     assert _handover(client, users["manager"], project_id, agent.id, amount=104).status_code == 201
     listed = client.get(f"/api/projects/{project_id}/handovers", headers=auth_header(users["coordinator"])).json()

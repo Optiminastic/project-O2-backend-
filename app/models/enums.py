@@ -6,8 +6,10 @@ class UserRole(str, Enum):
     CFO = "CFO"
     FINANCE_MANAGER = "FINANCE_MANAGER"
     FINANCE_EXECUTIVE = "FINANCE_EXECUTIVE"
-    # Approves proformas, which sends them to the client. Otherwise read-only.
+    # Approves proformas, which sends them to the client, and signs the first stage of every payout.
     COORDINATOR = "COORDINATOR"
+    # Signs the second payout stage (above Rs 1 lakh) and works on Taxation and Banks.
+    COMPLIANCE_MANAGER = "COMPLIANCE_MANAGER"
 
 
 class InvitationStatus(str, Enum):
@@ -99,7 +101,13 @@ class ReportReviewStatus(str, Enum):
 
 class ApprovalStatus(str, Enum):
     DRAFT = "Draft"
-    # Head of Finance is the FINANCE_MANAGER role, the first stage of every staged payout.
+    # The OM is the COORDINATOR role, the first stage of every payout under the current table.
+    SUBMITTED_OM = "Submitted for OM Approval"
+    OM_REJECTED = "OM Rejected"
+    # The CM is the COMPLIANCE_MANAGER role.
+    SUBMITTED_CM = "Submitted for CM Approval"
+    CM_REJECTED = "CM Rejected"
+    # Head of Finance is the FINANCE_MANAGER role.
     SUBMITTED_HOF = "Submitted for Head of Finance Approval"
     HOF_REJECTED = "Head of Finance Rejected"
     SUBMITTED_CFO = "Submitted for CFO Approval"
