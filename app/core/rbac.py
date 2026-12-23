@@ -1,58 +1,67 @@
-"""Module-level access roles (Hierarchical model).
+"""Module-level access roles, from the "User Access" section of the requirements sheet.
 
-Single source of truth for which roles may access each restricted module.
-Mirror of the frontend `lib/rbac.ts`.
+Single source of truth for which roles may act in each module. Mirror of the frontend `lib/rbac.ts`.
+Every role also sees the Dashboard. Reads that other pages need for their dropdowns stay open to
+every signed-in role; these groups guard the pages' own actions.
 
-    Module        CEO  CFO  Mgr  Exec  Coord
-    Agents         ✓    ✓    ✓    –     –
-    Services       ✓    ✓    ✓    –     –   (edit; every role lists active services)
-    Projects       ✓    ✓    ✓    –     –   (edit and send work orders; every role views)
-    Banks          ✓    ✓    ✓    –     ✓   (add and edit, and the Compliance Manager; every role lists active banks)
-    Taxation       ✓    ✓    ✓    –     –   (and the Compliance Manager)
-    Approvals      ✓    ✓    ✓    –     ✓   (the Compliance Manager too; see services/approval.py)
-    Audit Trail    ✓    –    –    –     –
-    PI approval    ✓    ✓    –    –     ✓   (approve a proforma, which sends it to the client)
-    Cash record    ✓    ✓    ✓    ✓     –   (record cash receipts, payouts, handovers; upload slips)
-    Cash history   ✓    ✓    ✓    –     –   (correct, confirm historical agent rate, verify slips)
-    Void           ✓    –    –    –     –   (void a cash entry or an agent cash handover)
-    Reconcile      –    ✓    ✓    –     –   (settlement Draft to Reconciled)
-    Finalize       ✓    ✓    –    –     –   (settlement Reconciled to Finalized)
-    Reopen         ✓    –    –    –     –   (settlement Finalized back to Draft)
-    Agent change   ✓    –    –    –     –   (change a project's agent after cash activity)
-    (everything else: every authenticated role; the Coordinator only reads)
+    Module                   Admin CFO  HO   CM   OM   Ops  Exec
+    Projects, Vendors,         ✓    ✓    -    -    -    -    ✓   (create and edit)
+      Invoices, Clients
+    Raise a vendor payout      ✓    ✓    -    -    -    -    ✓
+    Cash (record)              ✓    ✓    -    -    ✓    ✓    -
+    Cash agents tab            ✓    ✓    -    -    ✓    -    -
+    Cash history               ✓    ✓    -    -    ✓    -    -   (correct, verify slips)
+    Banks                      ✓    ✓    ✓    ✓    ✓    -    -
+    Taxation                   ✓    ✓    -    ✓    -    -    -
+    Verification               ✓    ✓    ✓    -    ✓    -    -   (ledger confirmation)
+    Approvals                  ✓    ✓    ✓    ✓    ✓    -    -   (sign stages; see services/approval.py)
+    Mark a payout paid         ✓    ✓    ✓    -    ✓    -    -
+    Agents, Services, Reports  ✓    ✓    -    -    -    -    -
+    PI approval, issue TI      ✓    ✓    -    -    -    -    -
+    Reconcile, Finalize        ✓    ✓    -    -    -    -    -
+    Void, Reopen, Agent change ✓    -    -    -    -    -    -
+    Admin (team), Audit Trail  ✓    -    -    -    -    -    -
 """
 
 from app.models import UserRole
 
-# Everyone except the Finance Executive.
-NON_EXEC = (UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER)
+LEADERS = (UserRole.ADMIN_CEO, UserRole.CFO)
+# Backwards-compatible name: the roles that run the whole business.
+NON_EXEC = LEADERS
 
-# Payout approvers who are not NON_EXEC: the OM (Coordinator) and CM sign the first two stages.
-STAGE_ONLY_APPROVERS = (UserRole.COORDINATOR, UserRole.COMPLIANCE_MANAGER)
-# Open the Approvals page and see payouts.
-APPROVALS_VIEW_ROLES = NON_EXEC + STAGE_ONLY_APPROVERS
-# Taxation registers and checks.
-TAXATION_ROLES = NON_EXEC + (UserRole.COMPLIANCE_MANAGER,)
-# Add and edit the company's bank accounts.
-BANK_ROLES = NON_EXEC + (UserRole.COORDINATOR, UserRole.COMPLIANCE_MANAGER)
+# Projects, Vendors, Invoices and Clients: create and edit.
+WORK_ROLES = LEADERS + (UserRole.FINANCE_EXECUTIVE,)
+PAYOUT_RAISE_ROLES = WORK_ROLES
+
+# Payout approvers who are not leaders: OM, CM and Head of Finance sign the first stages.
+STAGE_ONLY_APPROVERS = (UserRole.COORDINATOR, UserRole.COMPLIANCE_MANAGER, UserRole.FINANCE_MANAGER)
+APPROVALS_VIEW_ROLES = LEADERS + STAGE_ONLY_APPROVERS
+# "Abhay will check the approval and mark the payment as done."
+RELEASE_ROLES = LEADERS + (UserRole.FINANCE_MANAGER, UserRole.COORDINATOR)
+
+TAXATION_ROLES = LEADERS + (UserRole.COMPLIANCE_MANAGER,)
+BANK_ROLES = LEADERS + (UserRole.COORDINATOR, UserRole.COMPLIANCE_MANAGER, UserRole.FINANCE_MANAGER)
+VERIFICATION_ROLES = LEADERS + (UserRole.COORDINATOR, UserRole.FINANCE_MANAGER)
 
 # Leadership only.
 CEO_ONLY = (UserRole.ADMIN_CEO,)
 
-# Approving a proforma sends it to the client for confirmation (the coordinator's job).
-PI_APPROVER_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO, UserRole.COORDINATOR)
+# Approving a proforma sends it to the client for confirmation.
+PI_APPROVER_ROLES = LEADERS
 
 # Record cash receipts, payouts and handovers, and upload slips.
-CASH_RECORD_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER, UserRole.FINANCE_EXECUTIVE)
+CASH_RECORD_ROLES = LEADERS + (UserRole.COORDINATOR, UserRole.OPERATIONS)
+# The Agents tab on Cash: add and edit cash agents. Ops records cash without it.
+CASH_AGENT_ROLES = LEADERS + (UserRole.COORDINATOR,)
 
-# Change financial history: correct older receipts, confirm historical agent rates, verify slips.
-HISTORY_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER)
+# Change cash history: correct older receipts, verify slips.
+HISTORY_ROLES = LEADERS + (UserRole.COORDINATOR,)
 
 # Void a cash entry or an agent cash handover: Admin only.
 VOID_ROLES = (UserRole.ADMIN_CEO,)
 
 # Settlement transitions.
-RECONCILE_ROLES = (UserRole.CFO, UserRole.FINANCE_MANAGER)
-FINALIZE_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO)
+RECONCILE_ROLES = LEADERS
+FINALIZE_ROLES = LEADERS
 REOPEN_ROLES = (UserRole.ADMIN_CEO,)
 AGENT_CHANGE_ROLES = (UserRole.ADMIN_CEO,)

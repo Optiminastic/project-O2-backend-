@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.core.deps import require_roles
-from app.core.rbac import APPROVALS_VIEW_ROLES, NON_EXEC
+from app.core.rbac import APPROVALS_VIEW_ROLES, PAYOUT_RAISE_ROLES, RELEASE_ROLES
 from app.models import PaymentApproval, User, UserRole, ApprovalStatus, Vendor, VendorInvoice
 from app.schemas.misc import (
     ApprovalCreate, ApprovalOut, ApprovalDetail, ApprovalDecision, PaymentRelease, VendorPayoutCreate,
@@ -36,7 +36,7 @@ def list_approvals(
 def create_approval(
     payload: ApprovalCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*PAYOUT_RAISE_ROLES)),
 ):
     if payload.vendor_invoice_id is not None:
         bill = db.get(VendorInvoice, payload.vendor_invoice_id)
@@ -59,7 +59,7 @@ def create_approval(
 def create_vendor_payout(
     payload: VendorPayoutCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*PAYOUT_RAISE_ROLES)),
 ):
     """An outward payment to a vendor for some of its bills.
 
@@ -97,7 +97,7 @@ def _get(db: Session, approval_id: int, user: User, lock: bool = False) -> Payme
 
 
 @router.post("/{approval_id}/submit", response_model=ApprovalDetail)
-def submit(approval_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles(*NON_EXEC))):
+def submit(approval_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles(*PAYOUT_RAISE_ROLES))):
     approval = _get(db, approval_id, user, lock=True)
     vendor_payouts.assert_still_within_due(db, approval)
     approval_svc.submit_for_approval(db, approval, user)
@@ -141,8 +141,8 @@ def release(
     approval_id: int,
     payload: PaymentRelease,
     db: Session = Depends(get_db),
-    # The Finance Manager marks the payout paid, with its bank reference if they have it.
-    user: User = Depends(require_roles(UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER)),
+    # The OM or Head of Finance marks the payout paid, with its bank reference if they have it.
+    user: User = Depends(require_roles(*RELEASE_ROLES)),
 ):
     approval = _get(db, approval_id, user, lock=True)
     approval_svc.release_payment(db, approval, user, payload.payment_reference)

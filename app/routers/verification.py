@@ -6,6 +6,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.core.rbac import VERIFICATION_ROLES
 from app.core.deps import get_current_user, require_roles
 from app.models import (
     BankStatement,
@@ -23,7 +24,7 @@ from app.core.period import Period, month_period
 
 router = APIRouter(prefix="/verification", tags=["verification"])
 
-MANAGER_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER)
+MANAGER_ROLES = VERIFICATION_ROLES
 
 
 @router.get("/statements", response_model=list[BankStatementOut])
@@ -87,7 +88,7 @@ async def upload_statement(
     bank_name: str | None = Form(None),
     account_number: str | None = Form(None),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+    user: User = Depends(require_roles(*MANAGER_ROLES)),
 ):
     """Upload a bank statement (CSV/Excel/PDF), parse it and auto-match transactions."""
     bank_name = _form_field(_BANK_NAME, bank_name, "Bank name")

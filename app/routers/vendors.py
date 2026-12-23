@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.core.deps import get_current_user, require_roles
-from app.core.rbac import HISTORY_ROLES
+from app.core.rbac import HISTORY_ROLES, WORK_ROLES
 from app.models.cash import CASH_IN, CashEntry
 from app.models import (
     ProjectVendor,
@@ -56,7 +56,7 @@ from app.core.period import Period, month_period
 
 router = APIRouter(prefix="/vendors", tags=["vendors"])
 
-MANAGER_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER)
+MANAGER_ROLES = WORK_ROLES  # Vendors: Execs and leaders
 
 # Mandatory fields that must be present before a vendor can be verified.
 # A vendor also needs at least one bank account to be paid into.
@@ -91,7 +91,7 @@ def list_vendors(
 def create_vendor(
     payload: VendorCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+    user: User = Depends(require_roles(*MANAGER_ROLES)),
 ):
     assert_may_manage(user, payload.is_group_company)
     vendor = Vendor(**payload.model_dump(exclude={"bank_accounts", "service_ids"}))
@@ -163,7 +163,7 @@ def update_vendor(
 def check_vendor_pan(
     vendor_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+    user: User = Depends(require_roles(*MANAGER_ROLES)),
 ):
     """Look up the vendor's PAN now: operative, inoperative (not linked to Aadhaar) or invalid.
 
@@ -317,7 +317,7 @@ def list_vendor_invoices(
 def create_vendor_invoice(
     payload: VendorInvoiceCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+    user: User = Depends(require_roles(*MANAGER_ROLES)),
 ):
     vendor = assert_visible(db.get(Vendor, payload.vendor_id), user)
     assignments = billable_assignments(db, vendor.id, [line.assignment_id for line in payload.lines])
@@ -383,7 +383,7 @@ def _check_gst(db: Session, user: User, inv: VendorInvoice, quick: bool = False)
 def recheck_vendor_invoice_gst(
     invoice_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+    user: User = Depends(require_roles(*MANAGER_ROLES)),
 ):
     """Check again that the vendor's GSTIN was active on the invoice date and its GSTR-1 and GSTR-3B are filed."""
     inv = _bill(db, invoice_id, user)
@@ -402,7 +402,7 @@ async def read_vendor_bill(
     vendor_id: int,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+    user: User = Depends(require_roles(*MANAGER_ROLES)),
 ):
     """Read a vendor's bill (PDF or image) to fill the bill form: invoice number, date, supplier,
     and the amount on each of the vendor's UPS codes. Nothing is saved."""
@@ -451,7 +451,7 @@ async def upload_vendor_invoice_document(
     invoice_id: int,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+    user: User = Depends(require_roles(*MANAGER_ROLES)),
 ):
     """Attach (or replace) the vendor's own invoice: a PDF or an image."""
     inv = _bill(db, invoice_id, user)

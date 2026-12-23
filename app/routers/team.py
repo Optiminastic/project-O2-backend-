@@ -24,6 +24,7 @@ ROLE_LABELS = {
     UserRole.FINANCE_EXECUTIVE: "Finance Executive",
     UserRole.COORDINATOR: "Coordinator",
     UserRole.COMPLIANCE_MANAGER: "Compliance Manager",
+    UserRole.OPERATIONS: "Operations",
 }
 
 

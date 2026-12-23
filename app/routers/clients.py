@@ -6,6 +6,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
+from app.core.rbac import WORK_ROLES
 from app.core.deps import get_current_user, require_roles
 from app.models import Client, Project, User, UserRole
 from app.schemas.client import (
@@ -23,7 +24,7 @@ router = APIRouter(prefix="/clients", tags=["clients"])
 REQUIRED_FIELDS = ("business_name", "email", "billing_address", "gst_number")
 
 # Who may edit a client (and so attach or remove its MOU).
-EDITOR_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER)
+EDITOR_ROLES = WORK_ROLES
 
 
 @router.get("", response_model=list[ClientOut])
@@ -44,7 +45,7 @@ def create_client(
     payload: ClientCreate,
     db: Session = Depends(get_db),
     user: User = Depends(
-        require_roles(UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER, UserRole.FINANCE_EXECUTIVE)
+        require_roles(*WORK_ROLES)
     ),
 ):
     data = payload.model_dump()

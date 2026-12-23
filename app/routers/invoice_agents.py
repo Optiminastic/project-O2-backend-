@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, require_roles
-from app.core.rbac import AGENT_CHANGE_ROLES, HISTORY_ROLES
+from app.core.rbac import AGENT_CHANGE_ROLES, LEADERS as HISTORY_ROLES  # invoice agent rates: leaders
 from app.database import get_db
 from app.models import Agent, InvoiceAgentEvent, User
 from app.schemas.invoice_agent import (

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.deps import get_current_user, require_roles
 from app.core.money import HUNDRED, dec, rate, to_rupee
 from app.core.period import Period, month_period
-from app.core.rbac import HISTORY_ROLES, NON_EXEC, VOID_ROLES
+from app.core.rbac import CASH_AGENT_ROLES, CASH_RECORD_ROLES, HISTORY_ROLES, VOID_ROLES
 from app.database import get_db
 from app.models import Agent, AgentCashHandover, ClientInvoice, InvoiceStatus, Project, ProjectVendor, ProjectVendorService, User, UserRole, Vendor
 from app.models.cash import CASH_IN, CASH_OUT, CashAgent, CashEntry, CashEntryLine
@@ -35,7 +35,7 @@ from app.services.numbering import BUSINESS_TZ
 
 router = APIRouter(prefix="/cash", tags=["cash"])
 
-RECORD_ROLES = (*NON_EXEC, UserRole.FINANCE_EXECUTIVE)
+RECORD_ROLES = CASH_RECORD_ROLES
 # A rupee amount within half a paisa is the same amount.
 PAISA_TOLERANCE = 0.005
 DIRECTION_NOUN = {CASH_IN: "cash received with the agent's commission", CASH_OUT: "cash paid out"}
@@ -173,7 +173,7 @@ def cash_agents(db: Session = Depends(get_db), _: User = Depends(require_roles(*
 
 
 @router.post("/agents", response_model=CashAgentOut, status_code=201)
-def create_cash_agent(payload: CashAgentCreate, db: Session = Depends(get_db), user: User = Depends(require_roles(*NON_EXEC))):
+def create_cash_agent(payload: CashAgentCreate, db: Session = Depends(get_db), user: User = Depends(require_roles(*CASH_AGENT_ROLES))):
     agent = CashAgent(name=payload.name, phone=payload.phone, commission_rate=payload.commission_rate)
     db.add(agent)
     db.flush()
@@ -188,7 +188,7 @@ def update_cash_agent(
     agent_id: int,
     payload: CashAgentUpdate,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*NON_EXEC)),
+    user: User = Depends(require_roles(*CASH_AGENT_ROLES)),
 ):
     agent = db.get(CashAgent, agent_id)
     if agent is None:

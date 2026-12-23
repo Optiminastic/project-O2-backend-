@@ -5,6 +5,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.core.rbac import LEADERS, WORK_ROLES
 from app.core.deps import get_current_user, require_roles
 from app.models import AuditLog, ClientInvoice, Project, User, UserRole, InvoiceStatus
 from app.schemas.invoice import (
@@ -48,7 +49,7 @@ from app.core.period import Period, month_period
 router = APIRouter(prefix="/invoices", tags=["invoices"])
 
 
-FINANCE_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER, UserRole.FINANCE_EXECUTIVE)
+FINANCE_ROLES = WORK_ROLES
 
 
 def _get_invoice(db: Session, invoice_id: int) -> ClientInvoice:
@@ -390,7 +391,7 @@ def _legacy_edit(payload: InvoiceUpdate, incoming: dict) -> None:
 def delete_invoice(
     invoice_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER)),
+    user: User = Depends(require_roles(*LEADERS)),
 ):
     inv = _get_invoice(db, invoice_id)
     if inv.status not in workflow.DELETABLE:

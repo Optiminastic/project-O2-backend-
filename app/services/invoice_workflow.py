@@ -32,7 +32,7 @@ from app.services.email import send_invoice_link_email
 from app.services.numbering import TAX_INVOICE_PREFIX, business_date, next_number
 
 ENTITY = "ClientInvoice"
-ISSUER_ROLES = frozenset({UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER})
+ISSUER_ROLES = frozenset({UserRole.ADMIN_CEO, UserRole.CFO})
 SENDABLE = frozenset({InvoiceStatus.DRAFT, InvoiceStatus.CHANGES_REQUESTED, InvoiceStatus.AWAITING_CLIENT})
 EDITABLE = SENDABLE
 # A tax invoice is to be paid in full by this day of the month after its date.

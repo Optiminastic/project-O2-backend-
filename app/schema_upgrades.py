@@ -857,6 +857,10 @@ def delete_users_once(engine: Engine, job: str = USERS_DELETE_JOB, keep_email: s
         logger.warning("User delete %s: kept %s as Admin/CEO, deleted %d users and all invitations.", job, keep_email, deleted)
 
 
+# Matches alembic revision a9e4c1d7b3f2 (Ops role: records cash, nothing else).
+OPERATIONS_ROLE = ("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'OPERATIONS'",)
+
+
 # Every API worker runs these at startup; this lock makes them take turns instead of racing for table locks.
 UPGRADE_LOCK_KEY = 702_202_612
 # A one-time job waits this long for a table lock, then gives up and retries at the next start.
@@ -889,7 +893,7 @@ def _apply(engine: Engine) -> None:
         + PROJECT_INVOICING + FORMS_PER_SHEET + COMPANY_BANKS + DATA_UPGRADES + COORDINATOR_ROLE + MULTI_INVOICE_RECEIPTS
         + VENDOR_GROUP_AND_TDS + E_INVOICE + VENDOR_MSME + PROJECT_VENDOR_SERVICES + VENDOR_PAYOUTS
         + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH + CLIENT_DOCUMENTS + CLIENT_PROPOSAL_DROPPED + CASH_AGENTS + TDS_CHECKS
-        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES + VENDOR_GST_CHECK + FORM_26AS + APPROVAL_TABLE,
+        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES + VENDOR_GST_CHECK + FORM_26AS + APPROVAL_TABLE + OPERATIONS_ROLE,
     )
     _ensure_house_agent(engine)
     backfill_house_agent_commission(engine)

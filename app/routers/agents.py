@@ -3,6 +3,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.core.rbac import LEADERS, WORK_ROLES
 from app.core.deps import get_current_user, require_roles
 from app.models import PROFORMA_STAGES, Agent, Client, ClientInvoice, User, UserRole
 from app.schemas.agent import AgentCreate, AgentOption, AgentUpdate, AgentOut
@@ -12,8 +13,8 @@ from app.services.audit import log_action
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
-MANAGER_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER)
-FINANCE_ROLES = (*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)
+MANAGER_ROLES = LEADERS  # the Agents page
+FINANCE_ROLES = WORK_ROLES  # pick an agent on an invoice or project
 
 
 @router.get("", response_model=list[AgentOut])

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.core.rbac import LEADERS
 from app.core.deps import get_current_user, require_roles
 from app.models import VendorReport, EmailLog, Client, User, UserRole, ReportReviewStatus
 from app.schemas.misc import ReportCreate, ReportOut, EmailReportRequest, EmailLogOut
@@ -12,7 +13,7 @@ from app.core.period import Period, month_period
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
-MANAGER_ROLES = (UserRole.ADMIN_CEO, UserRole.CFO, UserRole.FINANCE_MANAGER)
+MANAGER_ROLES = LEADERS
 
 
 @router.get("", response_model=list[ReportOut])
@@ -31,7 +32,7 @@ def list_reports(
 def create_report(
     payload: ReportCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles(*MANAGER_ROLES, UserRole.FINANCE_EXECUTIVE)),
+    user: User = Depends(require_roles(*MANAGER_ROLES)),
 ):
     report = VendorReport(**payload.model_dump())
     if report.submission_date is None:

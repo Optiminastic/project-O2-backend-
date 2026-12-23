@@ -10,6 +10,8 @@ class UserRole(str, Enum):
     COORDINATOR = "COORDINATOR"
     # Signs the second payout stage (above Rs 1 lakh) and works on Taxation and Banks.
     COMPLIANCE_MANAGER = "COMPLIANCE_MANAGER"
+    # Ops: records cash (receipts, outward, handovers); no other module.
+    OPERATIONS = "OPERATIONS"
 
 
 class InvitationStatus(str, Enum):

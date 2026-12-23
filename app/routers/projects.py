@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.deps import get_current_user, require_roles
 from app.core.period import Period, month_period
-from app.core.rbac import NON_EXEC
+from app.core.rbac import WORK_ROLES
 from app.database import get_db
 from app.models import Client, ClientInvoice, Project, ProjectVendor, ProjectVendorService, User, Vendor, VendorInvoice
 from app.models.mixins import utcnow
@@ -34,7 +34,7 @@ from app.services.work_order import render_work_order_pdf, work_order_filename
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 # Creating or changing a project commits spending, so executives can only view.
-EDIT_ROLES = NON_EXEC
+EDIT_ROLES = WORK_ROLES
 
 
 def _load(db: Session, project_id: int) -> Project:

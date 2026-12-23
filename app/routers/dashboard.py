@@ -6,6 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.core.rbac import RELEASE_ROLES
 from app.core.deps import get_current_user, require_roles
 from app.models import (
     Client,
@@ -50,7 +51,7 @@ def _actionable_statuses(user: User) -> set[ApprovalStatus]:
     own = {stage.waiting for stage in STAGES.values() if stage.role == user.role}
     if not own:
         return PENDING_APPROVAL_STATES
-    if user.role == UserRole.FINANCE_MANAGER:
+    if user.role in RELEASE_ROLES:  # the OM and Head of Finance also mark payouts paid
         own.add(ApprovalStatus.PAYMENT_READY)
     return own
 
