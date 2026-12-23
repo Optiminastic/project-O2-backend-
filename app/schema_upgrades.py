@@ -834,6 +834,7 @@ def delete_users_once(engine: Engine, job: str = USERS_DELETE_JOB, keep_email: s
         claimed = conn.execute(text("INSERT INTO one_time_jobs (name) VALUES (:job) ON CONFLICT DO NOTHING"), {"job": job}).rowcount
         if not claimed:
             return
+        conn.execute(text(f"SET LOCAL lock_timeout = '{ONE_TIME_JOB_LOCK_TIMEOUT}'"))
         kept = conn.execute(
             text("UPDATE users SET role = 'ADMIN_CEO', is_active = true WHERE email = :email RETURNING id"), {"email": keep_email}
         ).scalar()
@@ -856,9 +857,32 @@ def delete_users_once(engine: Engine, job: str = USERS_DELETE_JOB, keep_email: s
         logger.warning("User delete %s: kept %s as Admin/CEO, deleted %d users and all invitations.", job, keep_email, deleted)
 
 
+# Every API worker runs these at startup; this lock makes them take turns instead of racing for table locks.
+UPGRADE_LOCK_KEY = 702_202_612
+# A one-time job waits this long for a table lock, then gives up and retries at the next start.
+ONE_TIME_JOB_LOCK_TIMEOUT = "15s"
+
+
 def apply(engine: Engine) -> None:
     if engine.dialect.name != "postgresql":
         return
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as lock_conn:
+        lock_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": UPGRADE_LOCK_KEY})
+        try:
+            _apply(engine)
+        finally:
+            lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": UPGRADE_LOCK_KEY})
+
+
+def _run_one_time_job(job, engine: Engine) -> None:
+    # A failed job rolls back (its claim too) and runs again at the next start; it never stops the API.
+    try:
+        job(engine)
+    except Exception:  # noqa: BLE001 - log and keep starting
+        logger.exception("One-time job %s failed; it will retry at the next start.", job.__name__)
+
+
+def _apply(engine: Engine) -> None:
     _run(
         engine,
         INVOICE_WORKFLOW + AGENTS_COLUMNS + SERVICES + PAYMENTS_BANK + VENDOR_ONBOARDING + PROJECTS + TAX_TRACKING
@@ -874,8 +898,8 @@ def apply(engine: Engine) -> None:
         _seed_service_catalogue(engine)
     _run(engine, AGENTS_BACKFILL)
     if engine.url.host not in LOCAL_HOSTS:  # production only, never a local or test database
-        reset_access_once(engine)
-        delete_users_once(engine)
+        _run_one_time_job(reset_access_once, engine)
+        _run_one_time_job(delete_users_once, engine)
 
 
 def _seed_service_catalogue(engine: Engine) -> None:
