@@ -239,6 +239,8 @@ TOOLS: tuple[Tool, ...] = (
        "Resend invitation #{invite_id}"),
     _w("revoke_invitation", "POST", "/team/invitations/{invite_id}/revoke", "Cancel an invitation.",
        "Revoke invitation #{invite_id}"),
+    _w("revoke_member_access", "POST", "/team/members/{user_id}/revoke",
+       "Turn off a member's access; they are signed out and can be invited back.", "Revoke access for member #{user_id}"),
     # More documents
     _d("bank_statement_file", "/verification/statements/{statement_id}/download", "Download a bank statement file."),
     _d("agent_mou_pdf", "/agents/{agent_id}/mou.pdf", "Download a sales agent's MOU."),

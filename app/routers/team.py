@@ -12,6 +12,7 @@ from app.core.deps import require_ceo
 from app.core.workspace import normalize_workspace_email
 from app.models import User, UserRole, Invitation, InvitationStatus
 from app.schemas.auth import InviteCreate, InviteOut, TeamMemberOut
+from app.services.audit import log_action
 from app.services.email import send_invite_email
 
 router = APIRouter(prefix="/team", tags=["team"])
@@ -134,3 +135,20 @@ def revoke_invitation(
         db.commit()
         db.refresh(inv)
     return _to_out(inv, include_url=False)
+
+
+@router.post("/members/{user_id}/revoke", response_model=TeamMemberOut)
+def revoke_member(user_id: int, db: Session = Depends(get_db), ceo: User = Depends(require_ceo)):
+    """Turn off a member's access. Their sessions stop working at once (every request checks
+    ``is_active``); the records they made keep their name, and they can be invited back."""
+    member = db.get(User, user_id)
+    if member is None:
+        raise HTTPException(status_code=404, detail="Member not found")
+    if member.id == ceo.id:
+        raise HTTPException(status_code=400, detail="You cannot revoke your own access.")
+    if member.is_active:
+        member.is_active = False
+        log_action(db, ceo, "Revoked access", "User", member.id, f"{member.name} ({member.email})")
+        db.commit()
+        db.refresh(member)
+    return member

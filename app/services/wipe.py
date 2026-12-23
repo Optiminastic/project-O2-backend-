@@ -92,6 +92,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "clients",
     "agents",
     "invitations",
+    "password_resets",  # unused reset links; the accounts themselves are retained
 )
 
 # Deliberately not deleted.
