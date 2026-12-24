@@ -73,6 +73,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "form_26as_deductors",
     "form_26as_statements",
     "client_tds_certificates",
+    "vendor_tds_certificates",
     "payments",
     "company_banks",
     "invoice_links",

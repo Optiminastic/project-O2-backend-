@@ -1,10 +1,11 @@
-"""Client MOU (Memorandum of Understanding) for a project, as a PDF.
+"""Client MOU (Memorandum of Understanding) for a project, as a PDF on the Optiminastic letterhead.
 
-The wording is Optiminastic's standard client MOU. The client's details come
-from the client record, ours from the settings, and Annexure 1 (the scope)
-from the project. It is emailed from step 3 of the New project form, and the team
-can download or resend it from the project page, or remind the client to return
-every signed MOU at once from the client's MOU tab.
+It follows Optiminastic's MOU format: one table with the date and both parties, the terms and
+conditions, and the signatures, then Anx - 1 (the project's Scope of Work and Commercials, as in
+the proposal). The client's details come from the client record and ours from the settings; the
+client's representative and signature are left for the client to fill in. It is emailed from step 3
+of the New project form, and the team can download or resend it from the project page, or remind
+the client to return every signed MOU at once from the client's MOU tab.
 """
 
 import io
@@ -13,24 +14,22 @@ from enum import Enum
 from xml.sax.saxutils import escape
 
 from fastapi import HTTPException, status
-from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from app.config import settings
 from app.models import Client, Project
-from app.services.agent_mou import MARGIN, require_company_name
+from app.services.agent_mou import require_company_name
+from app.services.client_proposal import proposal_styles, scope_and_commercials
+from app.services.letterhead import draw_letterhead, letterhead_page_options
 from app.services.email import send_email, smtp_configured
 from app.services.numbering import business_date
-from app.services.work_order import pdf_money
 
 # Shown where the client fills in a detail the app does not hold.
 BLANK = ""
 MISSING = "-"
 FILL_IN_LINE = "_" * 30
-# The client side is represented by its signatory, who signs the MOU.
-CLIENT_REPRESENTATIVE = "Signatory"
 GST_RATE = 18
 PAYMENT_DAYS = 7
 LATE_INTEREST_RATE = 24
@@ -62,153 +61,179 @@ def require_mou_client(project: Project) -> Client:
     return project.client
 
 
+# How the MOU prints a company form (its "Legal Status" row).
+_SHORT_LEGAL_STATUS = {"Private Limited": "PVT LTD", "Limited": "LTD", "LLP": "LLP"}
+
+
+def short_legal_status(name: str) -> str:
+    """The company form as the MOU prints it: PVT LTD, LTD or LLP."""
+    return _SHORT_LEGAL_STATUS.get(legal_status(name), MISSING)
+
+
 def mou_parties(project: Project) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """(client rows, agency rows) of (label, value), in print order."""
+    """(client rows, agency rows) of (label, value), in print order. A blank value prints a line to fill in."""
     client = require_mou_client(project)
     name = client.legal_name or client.business_name
     msme = client.msme_number or ("Yes" if client.msme else MISSING)
     client_rows = [
-        ("Company name", name),
-        ("Legal status", legal_status(name)),
+        ("Company Name", name),
+        ("Legal Status", short_legal_status(name)),
         ("Address", client.billing_address or MISSING),
-        ("Represented by", CLIENT_REPRESENTATIVE),
-        ("Contact number", client.phone or MISSING),
-        ("Email address", client.email),
-        ("GST number", client.gst_number or MISSING),
-        ("MSME certificate", msme),
+        ("Represented by", BLANK),
+        ("Contact Number", client.phone or BLANK),
+        ("Email Address", client.email),
+        ("GST Number", client.gst_number or MISSING),
+        ("MSME Certificate (if any)", msme),
     ]
     agency_rows = [
-        ("Company name", require_company_name()),
-        ("Legal status", settings.company_legal_status),
-        ("Registered address", settings.company_address),
+        ("Company Name", require_company_name()),
+        ("Legal Status", settings.company_legal_status),
+        ("Register Address", settings.company_address),
         ("Represented by", settings.company_signatory_name),
-        ("Email address", settings.company_signatory_email),
+        ("Email Address", settings.company_signatory_email),
     ]
     return client_rows, agency_rows
 
 
-def mou_annexure(project: Project) -> list[tuple[str, str]]:
-    """Annexure 1, the scope of work: (label, value) rows from the project."""
-    services = [
-        f"{s.title} (SAC {s.sac_code})" if s.sac_code else s.title
-        for s in project.services
-    ]
-    contract = (
-        f"{pdf_money(project.contract_value)} plus applicable GST" if project.contract_value else "As per the quotation"
-    )
+def bank_lines() -> list[str]:
+    """The Agency's bank account, one line each, as clause 3 prints it."""
     return [
-        ("Project", f"{project.code} - {project.title}"),
-        ("Brand", project.brand or MISSING),
-        ("Services", ", ".join(services) or MISSING),
-        ("Start month", project.start_date.strftime("%B %Y") if project.start_date else MISSING),
-        ("End date", project.end_date.strftime("%d %b %Y") if project.end_date else MISSING),
-        ("Contract value", contract),
-        ("Scope of work", project.description or "As discussed and agreed for this project."),
+        f"Bank Name: {settings.company_bank_name}",
+        f"Bank Branch: {settings.company_bank_branch}",
+        f"Branch Code: {settings.company_bank_ifsc}",
+        f"Account Number: {settings.company_bank_account}",
+        f"GST: {settings.company_gstin} (shall appear on all client or supplier invoices).",
     ]
 
 
-def _bank_details() -> str:
-    return (
-        f"Bank name: {settings.company_bank_name}; branch: {settings.company_bank_branch}; "
-        f"IFSC: {settings.company_bank_ifsc}; account number: {settings.company_bank_account}. "
-        f"GST: {settings.company_gstin} (shall appear on all client or supplier invoices)."
-    )
-
-
-def mou_clauses(project: Project) -> list[tuple[str, str]]:
-    """The terms and conditions as (heading, text), in print order."""
-    client = require_mou_client(project)
+def mou_clauses(project: Project) -> list[tuple[str, list[str]]]:
+    """The terms and conditions as (heading, paragraphs), in print order, worded as Optiminastic's MOU."""
+    require_mou_client(project)
     return [
-        ("General", "The objective of this collaboration between the Client and the Agency is to enhance the Client's digital marketing efforts and online presence. The parties aim to achieve this by leveraging the Agency's expertise in digital marketing strategies, including search engine optimization (SEO), social media marketing, content creation and website optimization. By collaborating effectively, the parties seek to increase brand awareness, drive website traffic, improve customer engagement and, ultimately, boost the Client's sales."),
-        ("Scope of Work", "The scope of work shall be determined and mutually agreed upon as per Annexure 1. The details, deliverables, timelines, commission and any other relevant terms for each project will be outlined and confirmed in writing before work begins."),
-        ("Payment Terms", f"The quotation amounts in Annexure 1 are exclusive of applicable taxes and are payable into the following bank account of the Agency. {_bank_details()} Confirmation of payment must be sent by email to {settings.company_signatory_email} or any other contact the Agency shares later. Payment should be processed within {PAYMENT_DAYS} working days from the date of the invoice. In case of non-payment, interest at {LATE_INTEREST_RATE}% per annum shall be charged on the outstanding amount from the date of the invoice until realization. Applicable TDS at {CLIENT_TDS_RATE}% shall be deducted as per prevailing provisions."),
-        ("Timeline", "The agreement commences upon verbal and written commitment, or on the day both parties sign it. The agreement lasts 1 year from the date of signing."),
-        ("Cost Estimates", f"Cost estimates indicate the amounts to be paid for project execution. The Agency's cost estimate is always the net amount, exclusive of {GST_RATE}% GST. Payment from the Client will be the net amount plus applicable taxes ({GST_RATE}% GST). Vendor quotations are valid for {QUOTE_VALID_DAYS} days only and may change with market factors, supplier changes or unforeseen circumstances."),
-        ("Materials Supplied by the Client", "Materials the Client provides for production must be in a program and format compatible with the Agency's, and of good enough quality for final finished art. They include, but are not limited to, logos, artistic works, photography, videography and complete, edited, spell-checked copy. If the quality is too poor to use and the Agency must retouch, amend, enhance or re-create it, the Agency will quote for this first and needs the Client's authorization before proceeding."),
-        ("Dispute Resolution", "Disputes arising from this agreement shall be resolved amicably between the parties. If that is not possible, disputes shall be referred to arbitration under the Arbitration and Conciliation Act, 1996. The language of dispute resolution and arbitration shall be English, and the seat of arbitration shall be Mumbai, India. In disputes about the implementation and management of tasks, the Client's decision will be final and binding on the Agency. The Agency is not responsible for delays caused by approvals or decisions not communicated in time."),
-        ("Amendments, Corrections and Additions (Managing Scope Creep)", "Amendments or additions outside the agreed cost estimate may result in further fees, which may include, but are not limited to, travel, accommodation, consultations, third-party costs and other additional hard costs. The Agency will quote for these first and needs the Client's authorization before proceeding."),
-        ("Data Storage and Online Disclaimer", f"The Agency will, at its own discretion, back up all its print and digital production and keep an archive of all original working documents for {ARCHIVE_MONTHS} months. The Agency is not liable if this backup is damaged by causes including, but not limited to, fire, computer failure, CD/DVD failure, power cuts, theft or malicious damage, websites and online third-party applications. For websites and digital media hosted by the Agency's appointed service providers, the Agency is not responsible for websites not functioning because of website programmes, website or third-party applications, or the hosting company's technical problems, or for the resulting down time to the Client."),
-        ("Copyright", "Copyright constitutes ownership of all original master files and artwork. All materials purchased, produced, sourced and created by the Agency for a briefed project will be under shared copyright between the Agency and the Client."),
-        ("Oversights", "The Agency will insist on a final signed-off proof, written approval by email, or a documented verbal go-ahead before proceeding to production."),
-        ("Amendments", "Any amendments, corrections or additions to the agreed scope of work may result in additional fees. The Agency will quote for such changes and needs the Client's authorization before proceeding."),
-        ("Evaluation", "The Client and the Agency shall evaluate progress under this agreement during the work through regular reporting by the Agency."),
-        ("Recovery Costs", "The Agency is liable to complete the deliverables within the mutually agreed timelines. The Client must tell the Agency of any requirements at least 7 working days in advance. The Client may delay committed payments to the Agency until the work is delivered according to the agreed timelines. If the Agency decides to take legal action against the Client, each party will bear its own expenses. If the Agency must take legal action because the Client delays or withholds payment although the Agency delivered the agreed deliverables, the Client will be liable for the Agency's full legal costs incurred to recover the full amount plus interest."),
-        ("Refund Policy", f"We plan each project by dividing the work into milestones. Every project begins with a complete discovery and analysis and a scope of work document, so that both parties fully understand the work required and to avoid cancellations, reversals or disputes. As time is spent on every milestone and module, no refund is possible for work already completed. If a project is ended by mutual agreement, the Client keeps all completed work and any payment for further development becomes void; no previous payment or deposit is refunded. No payment is refunded once the Client approves mock-up designs and the project moves into development. There are no partial refunds for projects midway through a milestone. Services offered on special occasions are limited-time offers and cannot be cancelled. Digital marketing packages are not refundable, but the Client may cancel with {NOTICE_DAYS} days' written notice. There are no refunds on deposits or payments for projects abandoned or dormant for more than {NOTICE_DAYS} days."),
-        ("Miscellaneous", f"All notices between the parties under this agreement shall be in writing and sent (a) by registered post, courier or personal delivery, or (b) by email, as the sender chooses, to: the Agency at {settings.company_legal_email}; the Client at {client.email}."),
+        ("General", ["The objective of this collaboration between Client and Agency (" + require_company_name() + ") is to enhance Clients digital marketing efforts and online presence. The parties aim to achieve this objective by leveraging Agency expertise in digital marketing strategies, including search engine optimization (SEO), social media marketing, content creation, and website optimization. By collaborating effectively, the parties seek to increase brand awareness, drive website traffic, improve customer engagement, and ultimately, boost sales of client."]),
+        ("Scope of Work", ["The scope of work shall be determined and mutually agreed upon as per Anx - 1. The details, deliverables, timelines, commission and any other relevant terms for each project will be outlined and confirmed in writing prior to the commencement of work."]),
+        ("Payment Terms", [
+            "The quotation amounts are mentioned in Anx - 1 exclusive of applicable taxes is payable upon thereof into the following bank account of the agency:",
+            *bank_lines(),
+            f"Confirmation of payment must take place by way of sending such confirmation by email to {settings.company_signatory_email} or any other contact detail shared by the client on further dates.",
+            f"Payment should be processed within {PAYMENT_DAYS} working days from the date of the invoice. In case of non-payment, interest at the rate of {LATE_INTEREST_RATE}% per annum shall be charged on the outstanding amount from the date of the invoice until realization. Applicable TDS at {CLIENT_TDS_RATE}% shall be deducted as per prevailing provisions.",
+        ]),
+        ("Timeline", ["The agreement commences upon verbal and written commitment or on the day both parties sign the agreement. The duration of the agreement is 1 year from the date of signing."]),
+        ("Cost Estimates", [f"Cost estimates will indicate amounts to be paid for project execution. The agency's cost estimate price shall always be the net amount exclusive of {GST_RATE}% GST. Payment from the client will be net amount plus applicable taxes ({GST_RATE}% GST). Vendor quotations are only valid for a period of {QUOTE_VALID_DAYS} days and subject to change and dependent upon market factors, or supplier changes, or unforeseen circumstances."]),
+        ("Materials supplied by Client", ["Materials provided from the client for execution of production must be in a program and format compatible with agency program and good quality for final finished art material and will include but not be limited to logos, artistic works, photography, videography and complete edited spell-checked copy. If quality is deemed too poor quality for usage, and the agency is required to retouch, amend, enhance or re-create, Agency will pre-quote these and will require client authorisation before proceeding."]),
+        ("Dispute Resolution", ["Disputes arising from the agreement shall be resolved amicably between the parties. If amicable resolution is not possible, disputes shall be referred to arbitration under the provisions of the Arbitration and Conciliation Act, 1996. The language used in resolving disputes and arbitration shall be English. The seat of arbitration shall be Mumbai, India. In cases of disputes related to the implementation and management of tasks, the client's decision will be final and binding on the agency. Failure to communicate approvals or decisions in a timely manner will not hold the agency responsible."]),
+        ("Amendments", ["Amendments, Corrections and Additions (Managing 'Scope Creep'): Any amendments or additions that are outside the agreed cost estimate may result in further fees on such amendments, or additions made and may include but not be limited to travel, accommodation, consultations, third party costs and or any additional hard costs. Agency will pre-quote these and will require client authorization before proceeding."]),
+        ("Data Storage and Online Disclaimer", [f"The agency will at its own discretion back up all its print digital production as well as keep an archive of all original working documents for a period of Three ({ARCHIVE_MONTHS}) months. The agency will not be held liable if such backup material is damaged through to include but not limited to things such as fire, computer failure, CD / DVD failure, power cuts, theft or malicious damage, websites and online third-party applications. With regards websites and digital media hosted by the agency's appointed service provider/s or clients shall not be responsible for websites not functioning through website programmes & website applications or third-party website applications or hosting company's technical problems, or the resulting down time to the client."]),
+        ("Copyright", ["Copyright will constitute ownership of all original master files and artwork. All materials purchased, produced, sourced and created for the production of a briefed project by the agency, will have shared copyright to the agency and the Client."]),
+        ("Oversights", ["The agency will insist on a final signed off proof / or in writing in an e-mail / or documented verbal go-ahead before proceeding to production."]),
+        ("Amendments", ["Any amendments, corrections, or additions to the agreed scope of work may result in additional fees. The agency will provide a quote for such changes and require client authorization before proceeding."]),
+        ("Evaluation", ["The Client and the Agency shall evaluate the progress under this agreement during the process of work through regular reporting by the Agency."]),
+        ("Recovery Costs", ["The agency is liable to complete the deliverables within the mutually agreed timelines. The client must inform the agency of any requirements at least 7 working days in advance. The client can delay the committed payments of the agency till the time the work is not delivered according to agreed timelines or until the deliveries are met. (As per clause 6) If the agency decides to take any legal actions against the client, then each will bear their own expenses. In the event of the agency having to institute legal action against the client due to delays/withhold in payment despite the agency delivering the agreed deliverables then the client will be liable for the agency's full legal cost incurred to recover the full costs plus interests."]),
+        ("Refund policy", [f"In line with providing our customers with the best quality and client experience, we have established a considerate cancellation & refund policy. We plan each project by dividing work into milestones. All projects begin with a complete discovery/analysis and creation of a scope of work document. This is done to make sure that both parties have complete understanding of the work required and thus eliminate the potential for project cancellations, reversals, or disputes. As there is time spent to achieve every milestone and complete every module, a refund is not possible for work already completed. In the event of a project terminated on a mutual basis, the client has control of all completed work and any payment for further development will become void. No previous payment or deposit would be refunded. No payment will be refunded once the client approves mock-up designs and we move into the development phase of the project. There are no partial refunds for projects midway through a milestone phase. No cancellations are entertained for services that our marketing team has offered on special occasions. These are limited time offers and cannot be cancelled. Digital marketing packages are not refundable, but the client may cancel with a notice written {NOTICE_DAYS} days in advance. We do not offer refunds on deposits or payments for projects that are abandoned or lay dormant for more than {NOTICE_DAYS} days."]),
+        ("Miscellaneous", [
+            "Any or all notices to be given by the parties hereto to each other under this agreement shall be in writing and shall be transmitted",
+            "(a) By registered post or by courier service or by personal delivery",
+            "(b) By electronic mail as elected by the party giving such notice, at the addresses as mentioned below:",
+            f"In the case of notice to agency: {settings.company_legal_email}",
+            f"In the case of notice to Client: {require_mou_client(project).email}",
+        ]),
     ]
 
 
 def _styles() -> dict[str, ParagraphStyle]:
     base = getSampleStyleSheet()
-    body = ParagraphStyle("body", parent=base["BodyText"], fontSize=9.5, leading=13, spaceAfter=4)
+    body = ParagraphStyle("body", parent=base["BodyText"], fontSize=9.5, leading=13, spaceAfter=4, alignment=4)
     return {
         "body": body,
-        "label": ParagraphStyle("label", parent=body, textColor="#555555"),
-        "heading": ParagraphStyle("heading", parent=body, fontName="Helvetica-Bold", fontSize=11, spaceBefore=10, spaceAfter=4),
-        "title": ParagraphStyle("title", parent=base["Title"], fontSize=16, spaceAfter=2),
-        "subtitle": ParagraphStyle("subtitle", parent=body, alignment=1, textColor="#555555", spaceAfter=12),
-        "small": ParagraphStyle("small", parent=body, fontSize=8, textColor="#777777"),
+        "cell": ParagraphStyle("cell", parent=body, spaceAfter=0, alignment=0),
+        "label": ParagraphStyle("label", parent=body, spaceAfter=0, alignment=0, fontName="Helvetica-Bold"),
+        "heading": ParagraphStyle("heading", parent=body, fontName="Helvetica-Bold", fontSize=11, spaceBefore=8, spaceAfter=4),
+        "title": ParagraphStyle("title", parent=body, fontName="Helvetica-Bold", fontSize=15, alignment=1, spaceAfter=8),
+        "bank": ParagraphStyle("bank", parent=body, fontName="Helvetica-Bold", spaceAfter=1, leftIndent=12),
     }
 
 
-def _rows_table(rows: list[tuple[str, str]], styles: dict[str, ParagraphStyle]) -> Table:
-    cells = [
-        [Paragraph(escape(label), styles["label"]), Paragraph(escape(value or FILL_IN_LINE), styles["body"])]
-        for label, value in rows
-    ]
-    table = Table(cells, colWidths=[45 * mm, None])
-    table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -1), 0.25, "#dddddd")]))
+TABLE_LINE = "#bbbbbb"
+SECTION_FILL = "#f2f2f2"
+
+
+def _parties_table(project: Project, styles: dict[str, ParagraphStyle]) -> Table:
+    """One bordered table: the date, then the Client's rows and the Agency's, each under its heading."""
+    client_rows, agency_rows = mou_parties(project)
+    cells: list[list] = []
+    sections: list[int] = []
+
+    def row(label: str, value: str | None, section: bool = False) -> None:
+        if section:
+            sections.append(len(cells))
+            cells.append([Paragraph(escape(label), styles["label"]), ""])
+            return
+        cells.append([Paragraph(escape(label), styles["label"]),
+                      Paragraph(escape(value) if value else FILL_IN_LINE, styles["cell"])])
+
+    row("Date:", business_date().strftime("%d-%b-%y"))
+    row("Parties Involved", None, section=True)
+    row("Client", None, section=True)
+    for label, value in client_rows:
+        row(label + ":", value)
+    row("Agency", None, section=True)
+    for label, value in agency_rows:
+        row(label + ":", value)
+
+    table = Table(cells, colWidths=[52 * mm, None])
+    style = [("GRID", (0, 0), (-1, -1), 0.5, TABLE_LINE), ("VALIGN", (0, 0), (-1, -1), "TOP")]
+    for i in sections:
+        style += [("SPAN", (0, i), (1, i)), ("BACKGROUND", (0, i), (1, i), SECTION_FILL)]
+    table.setStyle(TableStyle(style))
     return table
+
+
+def _clause_flowables(project: Project, styles: dict[str, ParagraphStyle]) -> list:
+    out = []
+    for number, (heading, paragraphs) in enumerate(mou_clauses(project), start=1):
+        first, *rest = paragraphs
+        out.append(Paragraph(f"<b>{number}. {escape(heading)}:</b> {escape(first)}", styles["body"]))
+        bank = set(bank_lines())
+        out += [Paragraph(escape(p), styles["bank"] if p in bank else styles["body"]) for p in rest]
+    return out
 
 
 def _signature_table(project: Project, styles: dict[str, ParagraphStyle]) -> Table:
     client = require_mou_client(project)
 
-    def column(party: str, name: str, designation: str) -> list[Paragraph]:
-        lines = [f"For {party}", f"Name: {name or FILL_IN_LINE}", f"Designation: {designation or FILL_IN_LINE}",
+    def column(name: str, designation: str) -> Paragraph:
+        lines = [f"Name: {name or FILL_IN_LINE}", f"Designation: {designation or FILL_IN_LINE}",
                  f"Signature: {FILL_IN_LINE}", f"Date: {FILL_IN_LINE}", f"Place: {SIGNING_PLACE}"]
-        return [Paragraph(escape(line), styles["body"]) for line in lines]
+        return Paragraph("<br/>".join(escape(line) for line in lines), styles["cell"])
 
-    table = Table([[
-        column(require_company_name(), settings.company_signatory_name, settings.company_signatory_designation),
-        column(client.legal_name or client.business_name, BLANK, BLANK),
-    ]], colWidths="*")
-    table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    table = Table([
+        [Paragraph(escape(f"For {require_company_name()}"), styles["label"]),
+         Paragraph(escape(f"For {client.legal_name or client.business_name}"), styles["label"])],
+        [column(settings.company_signatory_name, settings.company_signatory_designation), column(BLANK, BLANK)],
+    ], colWidths="*")
+    table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, TABLE_LINE), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                               ("TOPPADDING", (0, 1), (-1, 1), 6), ("BOTTOMPADDING", (0, 1), (-1, 1), 6)]))
     return table
 
 
 def render_client_mou_pdf(project: Project) -> bytes:
     company = require_company_name()
     styles = _styles()
-    client_rows, agency_rows = mou_parties(project)
     story = [
         Paragraph("Memorandum of Understanding (MoU)", styles["title"]),
-        Paragraph(escape(f"Date: {business_date().strftime('%d %b %Y')}"), styles["subtitle"]),
-        Paragraph("Parties Involved", styles["heading"]),
-        Paragraph("Client", styles["label"]),
-        _rows_table(client_rows, styles),
-        Spacer(1, 4 * mm),
-        Paragraph("Agency", styles["label"]),
-        _rows_table(agency_rows, styles),
-        Paragraph("Terms &amp; Conditions", styles["heading"]),
-    ]
-    story += [
-        Paragraph(f"<b>{i}. {escape(heading)}:</b> {escape(text)}", styles["body"])
-        for i, (heading, text) in enumerate(mou_clauses(project), start=1)
-    ]
-    story += [
-        Paragraph("Annexure 1: Scope of Work", styles["heading"]),
-        _rows_table(mou_annexure(project), styles),
-        Spacer(1, 12 * mm),
+        _parties_table(project, styles),
+        Paragraph("Terms &amp; Condition", styles["heading"]),
+        *_clause_flowables(project, styles),
+        Spacer(1, 6 * mm),
         KeepTogether([_signature_table(project, styles)]),
-        Spacer(1, 8 * mm),
-        Paragraph("Generated by Project O2.", styles["small"]),
+        PageBreak(),
+        Paragraph("Anx - 1", styles["title"]),
+        *scope_and_commercials(project, proposal_styles()),
     ]
     buffer = io.BytesIO()
-    SimpleDocTemplate(
-        buffer, pagesize=A4, leftMargin=MARGIN, rightMargin=MARGIN, topMargin=MARGIN, bottomMargin=MARGIN,
-        title=f"MOU {project.code}", author=company,
-    ).build(story)
+    SimpleDocTemplate(buffer, title=f"MOU {project.code}", author=company, **letterhead_page_options()).build(
+        story, onFirstPage=draw_letterhead, onLaterPages=draw_letterhead,
+    )
     return buffer.getvalue()
 
 

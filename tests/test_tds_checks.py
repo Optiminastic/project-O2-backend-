@@ -144,7 +144,7 @@ def test_changing_the_pan_forgets_the_last_check(client, users, vendor, db):
     vendor.pan_status = pan_check.PAN_INOPERATIVE
     vendor.pan_checked_at = utcnow()
     db.commit()
-    res = client.patch(f"/api/vendors/{vendor.id}", json={"gst_number": "27AAACT2727Q1ZW"}, headers=auth_header(users["manager"]))
+    res = client.patch(f"/api/vendors/{vendor.id}", json={"gst_number": "27AAACT2727Q1ZW"}, headers=auth_header(users["cfo"]))
     assert res.status_code == 200, res.text
     assert (res.json()["pan_status"], res.json()["pan_checked_at"]) == (None, None)
 
@@ -225,7 +225,7 @@ def test_quarters_of_a_financial_year():
 
 
 def test_a_matching_certificate_covers_the_quarters_receipts(client, users, client_row, receipts, db):
-    res = upload(client, users["manager"], client_row.id)
+    res = upload(client, users["cfo"], client_row.id)
     assert res.status_code == 201, res.text
     got = res.json()
     assert (got["recorded_tds"], got["receipts"], got["difference"], got["status"]) == (300, 2, 0, "matched")
@@ -235,37 +235,37 @@ def test_a_matching_certificate_covers_the_quarters_receipts(client, users, clie
 
 
 def test_a_short_certificate_shows_tds_the_client_did_not_deposit(client, users, client_row, receipts):
-    got = upload(client, users["manager"], client_row.id, tds_amount=250).json()
+    got = upload(client, users["cfo"], client_row.id, tds_amount=250).json()
     assert (got["difference"], got["status"]) == (-50, "short")
 
 
 def test_a_certificate_above_the_receipts_means_a_receipt_is_missing_tds(client, users, client_row, receipts):
-    got = upload(client, users["manager"], client_row.id, tds_amount=400).json()
+    got = upload(client, users["cfo"], client_row.id, tds_amount=400).json()
     assert (got["difference"], got["status"]) == (100, "excess")
 
 
 def test_within_a_rupee_counts_as_matching(client, users, client_row, receipts):
-    assert upload(client, users["manager"], client_row.id, tds_amount=300.8).json()["status"] == "matched"
+    assert upload(client, users["cfo"], client_row.id, tds_amount=300.8).json()["status"] == "matched"
 
 
 def test_one_certificate_per_client_and_quarter(client, users, client_row, receipts):
-    assert upload(client, users["manager"], client_row.id).status_code == 201
-    res = upload(client, users["manager"], client_row.id, certificate_number="ZZZZZ99999")
+    assert upload(client, users["cfo"], client_row.id).status_code == 201
+    res = upload(client, users["cfo"], client_row.id, certificate_number="ZZZZZ99999")
     assert res.status_code == 409 and "already recorded" in res.json()["detail"]
 
 
 def test_the_certificate_cannot_predate_its_quarter(client, users, client_row, receipts):
-    res = upload(client, users["manager"], client_row.id, certificate_date="2026-06-30")
+    res = upload(client, users["cfo"], client_row.id, certificate_date="2026-06-30")
     assert res.status_code == 400
 
 
 def test_a_bad_financial_year_is_refused(client, users, client_row):
-    assert upload(client, users["manager"], client_row.id, financial_year="2026-28").status_code == 422
+    assert upload(client, users["cfo"], client_row.id, financial_year="2026-28").status_code == 422
 
 
 def test_listing_downloading_and_removing(client, users, client_row, receipts, db):
-    h = auth_header(users["manager"])
-    cert_id = upload(client, users["manager"], client_row.id).json()["id"]
+    h = auth_header(users["cfo"])
+    cert_id = upload(client, users["cfo"], client_row.id).json()["id"]
     rows = client.get("/api/taxation/client-tds-certificates?financial_year=2026-27", headers=h).json()
     assert [(r["id"], r["client_name"], r["status"]) for r in rows] == [(cert_id, "Acme Traders", "matched")]
     got = client.get(f"/api/taxation/client-tds-certificates/{cert_id}/file", headers=h)

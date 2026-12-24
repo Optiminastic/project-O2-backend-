@@ -1,7 +1,7 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, Float, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -31,6 +31,33 @@ class ClientTdsCertificate(Base, TimestampMixin):
     file_name: Mapped[str] = mapped_column(String(200))
 
     client: Mapped["Client"] = relationship()  # noqa: F821
+
+
+class VendorTdsCertificate(Base, TimestampMixin):
+    """The Form 16A we issue a vendor for one quarter: the TDS we deducted from their bills and deposited.
+
+    It is checked against the TDS on that vendor's bills dated in the quarter, and can be emailed
+    to the vendor so they can claim the credit.
+    """
+
+    __tablename__ = "vendor_tds_certificates"
+    __table_args__ = (UniqueConstraint("vendor_id", "financial_year", "quarter", name="uq_vendor_tds_certificate_quarter"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    vendor_id: Mapped[int] = mapped_column(ForeignKey("vendors.id"), index=True)
+    # "2026-27"; quarter 1 is April to June, 4 is January to March.
+    financial_year: Mapped[str] = mapped_column(String(7))
+    quarter: Mapped[int] = mapped_column(Integer)
+    certificate_number: Mapped[str] = mapped_column(String(60))
+    certificate_date: Mapped[date] = mapped_column(Date)
+    # The TDS the certificate says we deducted and deposited.
+    tds_amount: Mapped[float] = mapped_column(Float)
+    file_path: Mapped[str] = mapped_column(String(300))
+    file_name: Mapped[str] = mapped_column(String(200))
+    # When it was last emailed to the vendor; None until then.
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    vendor: Mapped["Vendor"] = relationship()  # noqa: F821
 
 
 class Form26asStatement(Base, TimestampMixin):

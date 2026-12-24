@@ -168,6 +168,42 @@ class ClientTdsCertificateOut(BaseModel):
     status: str
 
 
+class VendorTdsCertificateIn(QuarterIn):
+    """The Form 16A we issue a vendor for one quarter. Sent as form fields with the certificate file."""
+
+    vendor_id: int
+    certificate_number: TaxDocumentNumber
+    certificate_date: PastDate
+    tds_amount: PositiveMoney
+
+
+class VendorTdsCertificateOut(BaseModel):
+    id: int
+    vendor_id: int
+    vendor_name: str
+    vendor_email: str
+    financial_year: str
+    quarter: int
+    certificate_number: str
+    certificate_date: date
+    tds_amount: float
+    file_name: str
+    emailed_at: datetime | None
+    # The TDS on the vendor's bills dated in the quarter, and how many bills.
+    recorded_tds: float
+    bills: int
+    # Certificate less bills: below zero is TDS we deducted that the certificate does not show.
+    difference: float
+    status: str
+
+
+class VendorForm16aSent(BaseModel):
+    to_email: str
+    emailed: bool
+    # Not emailed because sending failed, though email is set up (false when email is not set up).
+    failed: bool = False
+
+
 # ---------- Optiminastic's Form 26AS ----------
 
 class Form26asStatementOut(BaseModel):

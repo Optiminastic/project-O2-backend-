@@ -134,7 +134,10 @@ TOOLS: tuple[Tool, ...] = (
     _d("work_order_pdf", "/projects/{project_id}/vendors/{vendor_id}/work-order.pdf", "Download a vendor's work order PDF."),
     _d("vendor_bill_file", "/vendors/invoices/{invoice_id}/document", "Download a vendor's bill file."),
     _d("client_form16a_file", "/taxation/client-tds-certificates/{certificate_id}/file", "Download a client's Form 16A file."),
+    _d("vendor_form16a_file", "/taxation/vendor-tds-certificates/{certificate_id}/file",
+       "Download the Form 16A we issued a vendor."),
     _d("project_mou_pdf", "/projects/{project_id}/mou.pdf", "Download a project's client MOU PDF."),
+    _d("project_proposal_pdf", "/projects/{project_id}/proposal.pdf", "Download a project's client proposal PDF."),
     _d("client_mou", "/clients/{client_id}/mou", "Download a client's signed MOU."),
     # ---- Phase 2 ----
     # More lookups
@@ -147,6 +150,8 @@ TOOLS: tuple[Tool, ...] = (
     _r("client_form16a_list", "/taxation/client-tds-certificates",
        "Clients' Form 16A by quarter, each compared with the TDS on their receipts (matched, short or excess)."),
     _r("tds_vendors_register", "/taxation/tds/vendors", "TDS we deducted from vendor bills."),
+    _r("vendor_form16a_list", "/taxation/vendor-tds-certificates",
+       "The Form 16A we issued vendors by quarter, each compared with the TDS on their bills (matched, short or excess)."),
     _r("taxation_receipts", "/taxation/receipts", "Client receipts, for taxation."),
     _r("gst_calculator", "/taxation/gst/preview", "Work out GST on an amount."),
     _r("tds_calculator", "/taxation/tds/preview", "Work out TDS on an amount."),
@@ -204,6 +209,14 @@ TOOLS: tuple[Tool, ...] = (
        "Record Form 16A {certificate_number} for client {client_id}", file_field="file"),
     _w("remove_client_form16a", "DELETE", "/taxation/client-tds-certificates/{certificate_id}",
        "Remove a client's Form 16A recorded by mistake.", "Remove Form 16A #{certificate_id}"),
+    _w("record_vendor_form16a", "POST", "/taxation/vendor-tds-certificates",
+       "Record the Form 16A we issued a vendor for a quarter (financial_year like 2026-27, quarter 1 to 4) with the TDS "
+       "it shows. Needs file_id. It is compared with the TDS on the vendor's bills in that quarter.",
+       "Record Form 16A {certificate_number} for vendor {vendor_id}", file_field="file"),
+    _w("send_vendor_form16a", "POST", "/taxation/vendor-tds-certificates/{certificate_id}/send",
+       "Email a vendor the Form 16A we issued them.", "Email Form 16A #{certificate_id} to the vendor"),
+    _w("remove_vendor_form16a", "DELETE", "/taxation/vendor-tds-certificates/{certificate_id}",
+       "Remove a vendor's Form 16A recorded by mistake.", "Remove vendor Form 16A #{certificate_id}"),
     _w("record_vendor_tds_deposit", "PATCH", "/taxation/vendor-tds/{vendor_invoice_id}/deposit",
        "Record that the TDS on a vendor bill was deposited.", "Record the TDS deposit for vendor bill {vendor_invoice_id}"),
     # Reports

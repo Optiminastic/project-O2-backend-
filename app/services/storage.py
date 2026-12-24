@@ -88,3 +88,21 @@ def resolve_url(reference: str, expires_in: int = 900) -> str | None:
             ExpiresIn=expires_in,
         )
     return None
+
+
+def read(reference: str) -> bytes:
+    """The stored bytes behind a reference (S3 or local disk), e.g. to attach a file to an email.
+
+    Raises ``FileNotFoundError`` when the file is gone.
+    """
+    if reference.startswith("s3://"):
+        if not s3_enabled():
+            raise FileNotFoundError(reference)
+        _, _, rest = reference.partition("s3://")
+        bucket, _, key = rest.partition("/")
+        try:
+            return _client().get_object(Bucket=bucket, Key=key)["Body"].read()
+        except Exception as exc:  # noqa: BLE001 - a missing or unreadable object reads as gone
+            raise FileNotFoundError(reference) from exc
+    with open(reference, "rb") as fh:
+        return fh.read()

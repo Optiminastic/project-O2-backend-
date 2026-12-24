@@ -22,6 +22,7 @@ from app.schemas.project import (
 )
 from app.services import projects as rules
 from app.services.audit import log_action
+from app.services.client_proposal import proposal_filename, render_client_proposal_pdf
 from app.services.client_mou import (
     MouDelivery, mou_filename, mou_recipients, render_client_mou_pdf, send_client_mou_email,
 )
@@ -402,6 +403,26 @@ def download_client_mou(
         content=pdf,
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{mou_filename(project)}"'},
+    )
+
+
+@router.get("/{project_id}/proposal.pdf")
+def download_client_proposal(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*EDIT_ROLES)),
+):
+    """The client proposal for this project: its Scope of Work and Commercials on the letterhead."""
+    project = _load(db, project_id)
+    if project.client is None:
+        raise HTTPException(400, "Add a client to this project before making its proposal.")
+    pdf = render_client_proposal_pdf(project)
+    log_action(db, user, "Downloaded client proposal", "Project", project.id, project.code)
+    db.commit()
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{proposal_filename(project)}"'},
     )
 
 

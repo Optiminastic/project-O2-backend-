@@ -1,18 +1,19 @@
-"""Client MOU: generated from a project, emailed to the client when the project is created, downloaded or resent on request."""
+"""Client MOU and proposal: on the letterhead, from a project; the MOU is emailed, downloaded or resent on request."""
 
 import pytest
 
 from app.config import settings
 from app.models import AuditLog, Client, Project
 from app.services import client_mou
-from app.services.client_mou import legal_status, mou_annexure, mou_parties
+from app.services.client_mou import bank_lines, legal_status, mou_clauses, mou_parties, short_legal_status
+from app.services.client_proposal import commercial_rows, scope_rows
 from tests.conftest import auth_header
 from tests.test_projects import create, project_body, vendors  # noqa: F401 - vendors is a fixture
 
 
 @pytest.fixture
 def project(client, users, client_row, vendors):  # noqa: F811
-    res = create(client, users["manager"], project_body(client_row, vendors, contract_value=600000))
+    res = create(client, users["cfo"], project_body(client_row, vendors, contract_value=600000))
     assert res.status_code == 201, res.text
     return res.json()
 
@@ -35,45 +36,73 @@ def test_legal_status_comes_from_the_company_name(name, expected):
     assert legal_status(name) == expected
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("HOLISTIQUE BEAUTY PRODUCTS PRIVATE LIMITED", "PVT LTD"), ("Tata Steel Limited", "LTD"),
+     ("Quanta Research LLP", "LLP"), ("Acme Traders", "-")],
+)
+def test_the_mou_prints_the_short_legal_status(name, expected):
+    assert short_legal_status(name) == expected
+
+
 def test_parties_carry_the_client_and_our_signatory(db, project, client_row):
     client_row = db.get(Client, client_row.id)
     client_row.billing_address = "Worli, Mumbai"
     client_row.phone = "9820000000"
     db.commit()
     client_side, agency_side = mou_parties(_load(db, project["id"]))
-    assert ("Company name", "Acme Traders") in client_side
+    assert ("Company Name", "Acme Traders") in client_side
     assert ("Address", "Worli, Mumbai") in client_side
-    assert ("Contact number", "9820000000") in client_side
-    assert ("GST number", "27BBBBB1111B1Z5") in client_side
-    assert ("MSME certificate", "-") in client_side
-    assert ("Represented by", "Signatory") in client_side
-    assert ("Company name", settings.company_legal_name) in agency_side
+    assert ("Contact Number", "9820000000") in client_side
+    assert ("GST Number", "27BBBBB1111B1Z5") in client_side
+    assert ("MSME Certificate (if any)", "-") in client_side
+    # The client fills in who represents and signs for them.
+    assert ("Represented by", "") in client_side
+    assert ("Company Name", settings.company_legal_name) in agency_side
     assert ("Represented by", settings.company_signatory_name) in agency_side
 
 
-def test_annexure_lists_the_project_services_and_contract_value(db, project):
-    rows = dict(mou_annexure(_load(db, project["id"])))
-    assert rows["Project"] == "AXIS-Q4 - Axis Q4 market study"
-    assert rows["Start month"] == "October 2026"
-    assert rows["Contract value"] == "Rs. 6,00,000.00 plus applicable GST"
-    assert "Data collection (SAC 998372)" in rows["Services"]
+def test_payment_terms_list_the_bank_account_line_by_line(db, project):
+    clauses = dict(mou_clauses(_load(db, project["id"])))
+    payment = clauses["Payment Terms"]
+    for line in bank_lines():
+        assert line in payment
+    assert f"Account Number: {settings.company_bank_account}" in bank_lines()
+    assert len(mou_clauses(_load(db, project["id"]))) == 16
+
+
+def test_annexure_and_proposal_list_the_services_and_contract_value(db, project):
+    row = _load(db, project["id"])
+    assert [title for title, _ in scope_rows(row)] == [s.title for s in row.services]
+    lines = commercial_rows(row)
+    assert lines[-1] == ("Taxable amount", "Rs. 6,00,000.00")
+    assert all(amount == "Rs. 6,00,000.00" for _, amount in lines)
+
+
+def test_proposal_pdf_downloads(client, users, project):
+    res = client.get(f"/api/projects/{project['id']}/proposal.pdf", headers=auth_header(users["cfo"]))
+    assert res.status_code == 200, res.text
+    assert res.content.startswith(b"%PDF")
+    assert "Proposal-AXIS-Q4" in res.headers["content-disposition"]
+    assert client.get(f"/api/projects/{project['id']}/proposal.pdf",
+                      headers=auth_header(users["coordinator"])).status_code == 403
 
 
 def test_mou_pdf_downloads(client, users, project):
-    res = client.get(f"/api/projects/{project['id']}/mou.pdf", headers=auth_header(users["manager"]))
+    res = client.get(f"/api/projects/{project['id']}/mou.pdf", headers=auth_header(users["cfo"]))
     assert res.status_code == 200, res.text
     assert res.content.startswith(b"%PDF")
     assert "MOU-AXIS-Q4" in res.headers["content-disposition"]
 
 
-def test_executives_cannot_send_or_download_the_mou(client, users, project):
-    h = auth_header(users["exec"])
+def test_coordinators_cannot_send_or_download_the_mou(client, users, project):
+    h = auth_header(users["coordinator"])
     assert client.get(f"/api/projects/{project['id']}/mou.pdf", headers=h).status_code == 403
     assert client.post(f"/api/projects/{project['id']}/mou/send", headers=h).status_code == 403
 
 
 def test_sending_without_email_set_up_records_nothing(client, users, project):
-    h = auth_header(users["manager"])
+    h = auth_header(users["cfo"])
     res = client.post(f"/api/projects/{project['id']}/mou/send", headers=h)
     assert res.status_code == 200, res.text
     assert res.json() == {"to_email": "accounts@acme.example", "cc": [], "emailed": False, "failed": False}
@@ -91,7 +120,7 @@ def test_sending_emails_the_client_with_cc_and_records_the_time(client, users, p
         return True
 
     monkeypatch.setattr(client_mou, "send_email", fake_send)
-    h = auth_header(users["manager"])
+    h = auth_header(users["cfo"])
     res = client.post(f"/api/projects/{project['id']}/mou/send", headers=h)
     assert res.status_code == 200, res.text
     assert res.json()["emailed"] is True
@@ -106,7 +135,7 @@ def test_a_project_without_a_client_has_no_mou(client, users, project, db):
     row = _load(db, project["id"])
     row.client_id = None
     db.commit()
-    res = client.post(f"/api/projects/{project['id']}/mou/send", headers=auth_header(users["manager"]))
+    res = client.post(f"/api/projects/{project['id']}/mou/send", headers=auth_header(users["cfo"]))
     assert res.status_code == 400
     assert "client" in res.json()["detail"].lower()
 
@@ -119,7 +148,7 @@ def test_creating_a_project_does_not_email_the_mou(client, users, client_row, ve
     """The MOU goes out from step 3 of the New project form, after vendors are assigned."""
     sent = []
     monkeypatch.setattr(client_mou, "send_email", lambda **kwargs: sent.append(kwargs) or True)
-    res = create(client, users["manager"], project_body(client_row, vendors, contract_value=600000))
+    res = create(client, users["cfo"], project_body(client_row, vendors, contract_value=600000))
     assert res.status_code == 201, res.text
     body = res.json()
     assert sent == [] and body["mou_sent_at"] is None
@@ -129,8 +158,8 @@ def test_creating_a_project_does_not_email_the_mou(client, users, client_row, ve
 def test_sending_the_mou_emails_the_client_and_records_it(client, users, client_row, vendors, db, monkeypatch):  # noqa: F811
     sent = {}
     monkeypatch.setattr(client_mou, "send_email", lambda **kwargs: sent.update(kwargs) or True)
-    body = create(client, users["manager"], project_body(client_row, vendors, contract_value=600000)).json()
-    res = client.post(f"/api/projects/{body['id']}/mou/send", headers=auth_header(users["manager"]))
+    body = create(client, users["cfo"], project_body(client_row, vendors, contract_value=600000)).json()
+    res = client.post(f"/api/projects/{body['id']}/mou/send", headers=auth_header(users["cfo"]))
     assert res.status_code == 200, res.text
     assert res.json()["emailed"] is True
     assert sent["to_email"] == "accounts@acme.example"
@@ -146,8 +175,8 @@ def _email_set_up(monkeypatch):
 def test_a_failed_send_is_told_apart_from_email_not_set_up(client, users, client_row, vendors, db, monkeypatch):  # noqa: F811
     _email_set_up(monkeypatch)
     monkeypatch.setattr(client_mou, "send_email", lambda **kwargs: False)
-    body = create(client, users["manager"], project_body(client_row, vendors)).json()
-    res = client.post(f"/api/projects/{body['id']}/mou/send", headers=auth_header(users["manager"]))
+    body = create(client, users["cfo"], project_body(client_row, vendors)).json()
+    res = client.post(f"/api/projects/{body['id']}/mou/send", headers=auth_header(users["cfo"]))
     assert res.status_code == 200, res.text
     assert (res.json()["emailed"], res.json()["failed"]) == (False, True)
     actions = _actions(db, body["id"])
@@ -158,17 +187,17 @@ def test_a_failed_send_is_told_apart_from_email_not_set_up(client, users, client
 # ---------- Client MOU tab: the client's projects and the signed-MOU reminder ----------
 
 def test_client_mou_tab_lists_every_project_with_its_mou_date(client, users, project, client_row, monkeypatch):
-    h = auth_header(users["exec"])
+    h = auth_header(users["coordinator"])
     rows = client.get(f"/api/clients/{client_row.id}/mou/projects", headers=h).json()
     assert [(r["code"], r["mou_sent_at"]) for r in rows] == [("AXIS-Q4", None)]
     monkeypatch.setattr(client_mou, "send_email", lambda **kwargs: True)
-    client.post(f"/api/projects/{project['id']}/mou/send", headers=auth_header(users["manager"]))
+    client.post(f"/api/projects/{project['id']}/mou/send", headers=auth_header(users["cfo"]))
     rows = client.get(f"/api/clients/{client_row.id}/mou/projects", headers=h).json()
     assert rows[0]["mou_sent_at"] is not None
 
 
 def test_reminder_needs_an_mou_already_sent(client, users, project, client_row):
-    res = client.post(f"/api/clients/{client_row.id}/mou/remind", headers=auth_header(users["manager"]))
+    res = client.post(f"/api/clients/{client_row.id}/mou/remind", headers=auth_header(users["cfo"]))
     assert res.status_code == 400
     assert "No MOU has been sent" in res.json()["detail"]
 
@@ -179,9 +208,9 @@ def test_reminder_emails_every_sent_mou_once(client, users, project, client_row,
     db.commit()
     sent = []
     monkeypatch.setattr(client_mou, "send_email", lambda **kwargs: sent.append(kwargs) or True)
-    client.post(f"/api/projects/{project['id']}/mou/send", headers=auth_header(users["manager"]))
+    client.post(f"/api/projects/{project['id']}/mou/send", headers=auth_header(users["cfo"]))
     sent.clear()
-    res = client.post(f"/api/clients/{client_row.id}/mou/remind", headers=auth_header(users["manager"]))
+    res = client.post(f"/api/clients/{client_row.id}/mou/remind", headers=auth_header(users["cfo"]))
     assert res.status_code == 200, res.text
     assert res.json() == {"to_email": "accounts@acme.example", "cc": ["cfo@acme.example"], "emailed": True,
                           "failed": False, "projects": 1}
@@ -191,9 +220,9 @@ def test_reminder_emails_every_sent_mou_once(client, users, project, client_row,
     assert "Emailed signed MOU reminder" in actions
 
 
-def test_executives_cannot_send_the_reminder(client, users, client_row):
-    assert client.post(f"/api/clients/{client_row.id}/mou/remind", headers=auth_header(users["exec"])).status_code == 403
+def test_coordinators_cannot_send_the_reminder(client, users, client_row):
+    assert client.post(f"/api/clients/{client_row.id}/mou/remind", headers=auth_header(users["coordinator"])).status_code == 403
 
 
 def test_unknown_client_mou_projects_is_404(client, users):
-    assert client.get("/api/clients/999999/mou/projects", headers=auth_header(users["manager"])).status_code == 404
+    assert client.get("/api/clients/999999/mou/projects", headers=auth_header(users["cfo"])).status_code == 404

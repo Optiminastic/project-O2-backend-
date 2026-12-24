@@ -860,6 +860,28 @@ def delete_users_once(engine: Engine, job: str = USERS_DELETE_JOB, keep_email: s
 # Matches alembic revision a9e4c1d7b3f2 (Ops role: records cash, nothing else).
 OPERATIONS_ROLE = ("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'OPERATIONS'",)
 
+# Matches alembic revision b4d7e2a9c6f1 (the Form 16A we issue each vendor per quarter).
+VENDOR_FORM_16A = (
+    """
+    CREATE TABLE IF NOT EXISTS vendor_tds_certificates (
+        id SERIAL PRIMARY KEY,
+        vendor_id INTEGER NOT NULL REFERENCES vendors(id),
+        financial_year VARCHAR(7) NOT NULL,
+        quarter INTEGER NOT NULL,
+        certificate_number VARCHAR(60) NOT NULL,
+        certificate_date DATE NOT NULL,
+        tds_amount DOUBLE PRECISION NOT NULL,
+        file_path VARCHAR(300) NOT NULL,
+        file_name VARCHAR(200) NOT NULL,
+        emailed_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT uq_vendor_tds_certificate_quarter UNIQUE (vendor_id, financial_year, quarter)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_vendor_tds_certificates_vendor_id ON vendor_tds_certificates (vendor_id)",
+)
+
 
 # Every API worker runs these at startup; this lock makes them take turns instead of racing for table locks.
 UPGRADE_LOCK_KEY = 702_202_612
@@ -893,7 +915,7 @@ def _apply(engine: Engine) -> None:
         + PROJECT_INVOICING + FORMS_PER_SHEET + COMPANY_BANKS + DATA_UPGRADES + COORDINATOR_ROLE + MULTI_INVOICE_RECEIPTS
         + VENDOR_GROUP_AND_TDS + E_INVOICE + VENDOR_MSME + PROJECT_VENDOR_SERVICES + VENDOR_PAYOUTS
         + VENDOR_INVOICE_SUPPLIER + AGENT_EMAIL_AND_CLIENT_EMAILS + ASSISTANT + CASH + CLIENT_DOCUMENTS + CLIENT_PROPOSAL_DROPPED + CASH_AGENTS + TDS_CHECKS
-        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES + VENDOR_GST_CHECK + FORM_26AS + APPROVAL_TABLE + OPERATIONS_ROLE,
+        + PROJECT_MOU + SETTLEMENT + PAYOUT_STAGES + VENDOR_GST_CHECK + FORM_26AS + APPROVAL_TABLE + OPERATIONS_ROLE + VENDOR_FORM_16A,
     )
     _ensure_house_agent(engine)
     backfill_house_agent_commission(engine)
